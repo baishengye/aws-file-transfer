@@ -13,6 +13,7 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <thread>
 #include <unistd.h>
 
 namespace {
@@ -160,7 +161,15 @@ struct Work {
         erase(secret);
         erase(token);
     }
-    ~Work() { releaseInputs(); }
+    uint64_t ownedTicket = 0;
+    void releaseTicket() noexcept {
+        if (ownedTicket) ft_scheduler_release(ownedTicket);
+        ownedTicket = 0;
+    }
+    ~Work() {
+        releaseInputs();
+        releaseTicket();
+    }
 };
 
 // 转成 C 字符串前检查长度、内嵌 NUL 和 UTF-16 代理项，防止对象键或签名参数被截断。
@@ -212,7 +221,14 @@ bool readOptions(napi_env env, napi_value options, Work& job) {
         !text("directory", PATH_MAX - 1, job.directory) || job.directory.front() != '/' ||
         !text("scope", 100, job.scope) || !text("taskId", 255, job.taskId) ||
         !number("partBytes", uploadPlan ? (5 << 20) : (256 << 10), 8 << 20, bytes) ||
-        !number("concurrency", 1, 2, concurrency) || !number("maxParts", 0, 10000, maxParts)) return false;
+        !number("concurrency", 1, FT_MAX_CONCURRENT_PARTS, concurrency) || !number("maxParts", 0, 10000, maxParts)) return false;
+    if (napi_get_named_property(env, options, "ticket", &field) != napi_ok ||
+        napi_typeof(env, field, &type) != napi_ok) return false;
+    if (type != napi_undefined) {
+        int64_t ticket;
+        if (!integer(env, field, maxSafeInteger, ticket) || !ticket) return false;
+        job.options.scheduler_ticket = static_cast<uint64_t>(ticket);
+    }
     job.options.struct_size = sizeof(job.options);
     job.options.abi_version = FT_ABI_VERSION;
     job.options.part_bytes = static_cast<uint64_t>(bytes);
@@ -412,6 +428,8 @@ bool makeResult(napi_env env, const Work& job, napi_value& result) noexcept {
 void complete(napi_env env, napi_status status, void* data) noexcept {
     std::unique_ptr<Work> job(static_cast<Work*>(data));
     if (job->channel) job->channel->finish(env);
+    // 先归还自动取得的名额，再结束 Promise，避免后续同目标调用误报冲突。
+    job->releaseTicket();
     if (!env) return;
     napi_value result;
     if (status != napi_ok) job->status = FT_INTERNAL;
@@ -420,7 +438,251 @@ void complete(napi_env env, napi_status status, void* data) noexcept {
     } else {
         reject(env, job->deferred, job->status);
     }
-    napi_delete_async_work(env, job->handle);
+    if (job->handle) napi_delete_async_work(env, job->handle);
+}
+
+// 已获准的长传输不占用 ArkTS 公共工作池。即使 8 个文件同时传输，SQLite 和控制命令也能继续执行。
+// 每轮只为已分配名额的任务启动线程，额外计数拦截伪造或重复的 ticket，避免无界创建线程。
+struct TransferWorker {
+    using Owner = std::shared_ptr<TransferWorker>;
+    static inline std::atomic<unsigned> active{0};
+    std::atomic<napi_threadsafe_function> signal{nullptr};
+    std::unique_ptr<Work> job;
+
+    static void dispatch(napi_env env, napi_value, void* context, void*) noexcept {
+        auto& worker = **static_cast<Owner*>(context);
+        complete(env, napi_ok, worker.job.release());
+    }
+
+    static void finalize(napi_env, void* context, void*) noexcept {
+        std::unique_ptr<Owner> owner(static_cast<Owner*>(context));
+        (*owner)->signal.store(nullptr);
+    }
+
+    static void run(Owner worker) noexcept {
+        execute(nullptr, worker->job.get());
+        --active;
+        const auto signal = worker->signal.exchange(nullptr);
+        if (!signal) return;
+        if (napi_call_threadsafe_function(signal, nullptr, napi_tsfn_nonblocking) != napi_closing) {
+            napi_release_threadsafe_function(signal, napi_tsfn_release);
+        }
+    }
+
+    static ft_status start(napi_env env, std::unique_ptr<Work>& job) noexcept {
+        if (active.fetch_add(1) >= FT_MAX_CONCURRENT_FILES) {
+            --active;
+            return FT_BUSY;
+        }
+        Owner worker;
+        napi_threadsafe_function signal = nullptr;
+        try {
+            worker = std::make_shared<TransferWorker>();
+            auto owner = std::make_unique<Owner>(worker);
+            napi_value name;
+            if (napi_create_string_utf8(env, "TransferWorker", NAPI_AUTO_LENGTH, &name) != napi_ok ||
+                napi_create_threadsafe_function(env, nullptr, nullptr, name, 1, 1, owner.get(), finalize,
+                                                owner.get(), dispatch, &signal) != napi_ok) {
+                --active;
+                return FT_INTERNAL;
+            }
+            owner.release();
+            worker->signal.store(signal);
+            worker->job = std::move(job);
+            std::thread(run, worker).detach();
+            return FT_OK;
+        } catch (...) {
+            --active;
+            if (signal) {
+                job = std::move(worker->job);
+                napi_release_threadsafe_function(signal, napi_tsfn_abort);
+            }
+            return FT_INTERNAL;
+        }
+    }
+};
+
+// 排队期间只保留任务参数与进度订阅，不占用 N-API 工作线程。即使原生调度器同步通知，
+// 也通过 TSFN 在 ArkTS 线程派发，避免工作池全部等待名额后无法启动已获准的传输或暂停命令。
+struct Admission {
+    using Owner = std::shared_ptr<Admission>;
+    std::atomic<napi_threadsafe_function> signal{nullptr};
+    napi_deferred deferred = nullptr;
+    std::unique_ptr<Work> automatic; // 直接调用 ResumableTransfer 的任务，主动申请名额。
+
+    static void dispatch(napi_env env, napi_value, void* context, void* result) noexcept {
+        if (!env) return;
+        auto& admission = **static_cast<Owner*>(context);
+        auto status = static_cast<ft_status>(reinterpret_cast<intptr_t>(result));
+        auto job = std::move(admission.automatic);
+        if (job) {
+            if (status == FT_OK) status = TransferWorker::start(env, job);
+            if (status == FT_OK) return;
+            if (job->channel) job->channel->finish(env);
+        } else if (status == FT_OK) {
+            napi_value value;
+            if (napi_get_undefined(env, &value) == napi_ok) {
+                napi_resolve_deferred(env, admission.deferred, value);
+                return;
+            }
+            status = FT_INTERNAL;
+        }
+        reject(env, admission.deferred, status);
+    }
+
+    static void notify(ft_status status, void* context) noexcept {
+        std::unique_ptr<Owner> owner(static_cast<Owner*>(context));
+        const auto signal = (*owner)->signal.exchange(nullptr);
+        if (!signal) return;
+        if (napi_call_threadsafe_function(signal, reinterpret_cast<void*>(static_cast<intptr_t>(status)),
+                                          napi_tsfn_nonblocking) != napi_closing) {
+            napi_release_threadsafe_function(signal, napi_tsfn_release);
+        }
+    }
+
+    static void finalize(napi_env, void* data, void*) noexcept {
+        std::unique_ptr<Owner> owner(static_cast<Owner*>(data));
+        (*owner)->signal.store(nullptr);
+        (*owner)->automatic.reset();
+    }
+
+    static ft_status wait(napi_env env, uint64_t ticket, napi_deferred deferred, std::unique_ptr<Work>& job) noexcept {
+        try {
+            auto admission = std::make_shared<Admission>();
+            auto jsOwner = std::make_unique<Owner>(admission);
+            auto callback = std::make_unique<Owner>(admission);
+            napi_value name;
+            napi_threadsafe_function signal;
+            if (napi_create_string_utf8(env, "TransferAdmission", NAPI_AUTO_LENGTH, &name) != napi_ok ||
+                napi_create_threadsafe_function(env, nullptr, nullptr, name, 1, 1, jsOwner.get(), finalize,
+                                                jsOwner.get(), dispatch, &signal) != napi_ok) return FT_INTERNAL;
+            jsOwner.release();
+            admission->signal.store(signal);
+            admission->deferred = deferred;
+            admission->automatic = std::move(job);
+            // 先转交所有权，回调可能在注册返回前直接触发。
+            auto raw = callback.release();
+            const auto status = ft_scheduler_on_ready(ticket, notify, raw);
+            if (status != FT_OK) {
+                callback.reset(raw);
+                job = std::move(admission->automatic);
+                napi_release_threadsafe_function(signal, napi_tsfn_abort);
+            }
+            return status;
+        } catch (const std::bad_alloc&) {
+            return FT_OUT_OF_MEMORY;
+        } catch (...) {
+            return FT_INTERNAL;
+        }
+    }
+};
+
+napi_value failure(napi_env env, ft_status status) noexcept {
+    napi_throw_error(env, code(status), code(status));
+    return nullptr;
+}
+
+napi_value configure(napi_env env, napi_callback_info info) noexcept {
+    size_t count = 6;
+    napi_value args[6], result;
+    int64_t files, parts, requests, uploads, downloads;
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || (count != 3 && count != 5) ||
+        !integer(env, args[0], FT_MAX_CONCURRENT_FILES, files) ||
+        !integer(env, args[1], FT_MAX_CONCURRENT_PARTS, parts) ||
+        !integer(env, args[2], FT_MAX_CONCURRENT_REQUESTS, requests) ||
+        (count == 5 && (!integer(env, args[3], FT_MAX_CONCURRENT_FILES, uploads) ||
+                        !integer(env, args[4], FT_MAX_CONCURRENT_FILES, downloads)))) return failure(env, FT_INVALID);
+    const auto status = count == 3 ? ft_scheduler_configure(files, parts, requests)
+                                   : ft_scheduler_configure_ex(files, parts, requests, uploads, downloads);
+    if (status != FT_OK) return failure(env, status);
+    return napi_get_undefined(env, &result) == napi_ok ? result : failure(env, FT_INTERNAL);
+}
+
+napi_value stats(napi_env env, napi_callback_info) noexcept {
+    uint32_t running, waiting, reserved;
+    ft_scheduler_stats(&running, &waiting, &reserved);
+    napi_value result;
+    auto field = [&](const char* name, uint32_t n) {
+        napi_value value;
+        return napi_create_uint32(env, n, &value) == napi_ok &&
+               napi_set_named_property(env, result, name, value) == napi_ok;
+    };
+    return napi_create_object(env, &result) == napi_ok && field("running", running) && field("waiting", waiting) &&
+           field("reservedRequests", reserved) ? result : failure(env, FT_INTERNAL);
+}
+
+// 创建实例只接收任务标识及写入目标，不接收目标的授权、文件描述符等敏感参数。
+ft_status claimTask(Work& job, uint64_t* ticket) noexcept {
+    job.options.directory = job.directory.c_str();
+    job.options.scope = job.scope.c_str();
+    job.options.task_id = job.taskId.c_str();
+    if (job.operation == Operation::Download)
+        return ft_scheduler_claim(&job.options, FT_DOWNLOAD, nullptr, nullptr, nullptr, job.destination.c_str(), ticket);
+    return ft_scheduler_claim(&job.options, FT_UPLOAD, job.endpoint.c_str(), job.bucket.c_str(), job.key.c_str(),
+                              nullptr, ticket);
+}
+
+napi_value claim(napi_env env, napi_callback_info info) noexcept {
+    try {
+        size_t count = 6;
+        napi_value args[6], result;
+        std::string direction;
+        Work job{};
+        if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || (count != 3 && count != 5) ||
+            !readString(env, args[1], 8, direction)) return failure(env, FT_INVALID);
+        if (direction == "download" && count == 3) {
+            job.operation = Operation::Download;
+            if (!readString(env, args[2], 255, job.destination) || !validName(job.destination))
+                return failure(env, FT_INVALID);
+        } else if (direction == "upload" && count == 5) {
+            job.operation = Operation::Upload;
+            if (!readString(env, args[2], 270, job.endpoint) || !readString(env, args[3], 63, job.bucket) ||
+                !readString(env, args[4], 1024, job.key)) return failure(env, FT_INVALID);
+        } else return failure(env, FT_INVALID);
+        if (!readOptions(env, args[0], job) || job.options.scheduler_ticket) return failure(env, FT_INVALID);
+        uint64_t ticket = 0;
+        const auto status = claimTask(job, &ticket);
+        if (status != FT_OK) return failure(env, status);
+        if (napi_create_int64(env, ticket, &result) == napi_ok) return result;
+        ft_scheduler_release(ticket);
+        return failure(env, FT_INTERNAL);
+    } catch (const std::bad_alloc&) {
+        return failure(env, FT_OUT_OF_MEMORY);
+    } catch (...) {
+        return failure(env, FT_INTERNAL);
+    }
+}
+
+bool readTicket(napi_env env, napi_callback_info info, int64_t& ticket) noexcept {
+    size_t count = 2;
+    napi_value args[2];
+    return napi_get_cb_info(env, info, &count, args, nullptr, nullptr) == napi_ok && count == 1 &&
+           integer(env, args[0], maxSafeInteger, ticket) && ticket != 0;
+}
+
+template<ft_status (*action)(uint64_t)>
+napi_value change(napi_env env, napi_callback_info info) noexcept {
+    int64_t ticket;
+    napi_value result;
+    if (!readTicket(env, info, ticket)) return failure(env, FT_INVALID);
+    const auto status = action(ticket);
+    if constexpr (action == ft_scheduler_withdraw) {
+        if (status != FT_OK && status != FT_CONFLICT) return failure(env, status);
+        return napi_get_boolean(env, status == FT_OK, &result) == napi_ok ? result : failure(env, FT_INTERNAL);
+    }
+    if (status != FT_OK) return failure(env, status);
+    return napi_get_undefined(env, &result) == napi_ok ? result : failure(env, FT_INTERNAL);
+}
+
+napi_value ready(napi_env env, napi_callback_info info) noexcept {
+    int64_t ticket;
+    napi_deferred deferred;
+    napi_value promise;
+    if (napi_create_promise(env, &deferred, &promise) != napi_ok) return failure(env, FT_INTERNAL);
+    std::unique_ptr<Work> job;
+    const auto status = readTicket(env, info, ticket) ? Admission::wait(env, ticket, deferred, job) : FT_INVALID;
+    if (status != FT_OK) reject(env, deferred, status);
+    return promise;
 }
 
 template<Operation operation>
@@ -441,17 +703,39 @@ napi_value queue(napi_env env, napi_callback_info info) noexcept {
             reject(env, deferred, status);
             return promise;
         }
+        // 直接调用先申请全局名额。托管任务已持有名额，不能重复申请。
+        constexpr bool scheduled = operation == Operation::Upload || operation == Operation::Download;
+        if (scheduled && !job->options.scheduler_ticket) {
+            auto claimed = claimTask(*job, &job->ownedTicket);
+            if (claimed == FT_OK) claimed = ft_scheduler_enqueue(job->ownedTicket);
+            if (claimed != FT_OK) {
+                reject(env, deferred, claimed);
+                return promise;
+            }
+            job->options.scheduler_ticket = job->ownedTicket;
+        }
         napi_value name;
         const char* label = job->resumable() ? "ResumableTransfer" : "SmallObjectTransfer";
         if (napi_create_string_utf8(env, label, NAPI_AUTO_LENGTH, &name) != napi_ok ||
             (observer && !ProgressChannel::subscribe(env, observer, name, job->channel)) ||
-            napi_create_async_work(env, nullptr, name, execute, complete, job.get(), &job->handle) != napi_ok ||
-            napi_queue_async_work(env, job->handle) != napi_ok) {
-            if (job->handle) napi_delete_async_work(env, job->handle);
+            (!scheduled && napi_create_async_work(env, nullptr, name, execute, complete, job.get(), &job->handle) != napi_ok)) {
             if (job->channel) job->channel->finish(env);
             reject(env, deferred, FT_INTERNAL);
+            return promise;
+        }
+        ft_status queued;
+        if (job->ownedTicket) {
+            queued = Admission::wait(env, job->ownedTicket, deferred, job);
+        } else if (scheduled) {
+            queued = TransferWorker::start(env, job);
         } else {
-            job.release(); // 入队成功才交接所有权。失败时局部智能指针负责清理。
+            queued = napi_queue_async_work(env, job->handle) == napi_ok ? FT_OK : FT_INTERNAL;
+            if (queued == FT_OK) job.release();
+        }
+        if (queued != FT_OK) {
+            if (job->handle) napi_delete_async_work(env, job->handle);
+            if (job->channel) job->channel->finish(env);
+            reject(env, deferred, queued);
         }
     } catch (const std::bad_alloc&) {
         reject(env, deferred, FT_OUT_OF_MEMORY);
@@ -463,6 +747,14 @@ napi_value queue(napi_env env, napi_callback_info info) noexcept {
 
 napi_value init(napi_env env, napi_value exports) noexcept {
     const napi_property_descriptor properties[] = {
+        {"configure", nullptr, configure, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"stats", nullptr, stats, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"claim", nullptr, claim, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"enqueue", nullptr, change<ft_scheduler_enqueue>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"ready", nullptr, ready, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"withdraw", nullptr, change<ft_scheduler_withdraw>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"finish", nullptr, change<ft_scheduler_finish>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"release", nullptr, change<ft_scheduler_release>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"put", nullptr, queue<Operation::Put>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"get", nullptr, queue<Operation::Get>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"upload", nullptr, queue<Operation::Upload>, nullptr, nullptr, nullptr, napi_default, nullptr},

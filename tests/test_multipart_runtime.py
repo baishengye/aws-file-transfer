@@ -59,6 +59,25 @@ class MultipartRuntimeTests(unittest.TestCase):
             file.seek(offset)
             file.write(bytes([value ^ 0xff]))
 
+    def test_max_eight_files_and_independent_upload_download_limits(self):
+        self.invoke("direction-limits")
+
+    def test_four_way_range_download_checks_all_offsets(self):
+        self.object.write_bytes(self.data)
+        self.invoke("four-ranges")
+        self.assertEqual(self.destination.read_bytes(), self.data)
+
+    def test_scheduler_concurrent_admission_withdraw_and_release(self):
+        self.invoke("scheduler-stress")
+
+    def test_shared_scheduler_weighted_fifo_withdraw_and_target_exclusion(self):
+        self.invoke("scheduler")
+        self.assertEqual(self.object.read_bytes(), self.data)
+
+    def test_previous_options_abi_automatically_scheduled(self):
+        self.invoke("legacy-options")
+        self.assertEqual(self.object.read_bytes(), self.data)
+
     def test_invalid_options_targets_names_and_expired_credentials(self):
         self.invoke("invalid")
         self.assertFalse(list(self.remote.iterdir()))

@@ -15,6 +15,7 @@ bool check(JNIEnv* env, ft_status status) noexcept {
     const char* message;
     switch (status) {
         case FT_INVALID: message = "FT_INVALID"; break;
+        case FT_BUSY: message = "FT_BUSY"; break;
         case FT_NOT_FOUND: message = "FT_NOT_FOUND"; break;
         case FT_CONFLICT: message = "FT_CONFLICT"; break;
         case FT_STORAGE_ERROR: message = "FT_STORAGE_ERROR"; break;
@@ -147,4 +148,52 @@ Java_io_awsft_transfer_TransferStore_nativeList(JNIEnv* env, jclass, jbyteArray 
         if (env->ExceptionCheck()) return nullptr;
     }
     return result;
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_io_awsft_transfer_TransferStore_nativeQueueList(JNIEnv* env, jclass, jbyteArray directory,
+                                                   jbyteArray scope) noexcept {
+    Access db;
+    if (!db.open(env, directory, scope)) return nullptr;
+    const ft_queue_record* rows = nullptr;
+    uint32_t count = 0;
+    if (!check(env, ft_store_queue_list(db.store.get(), &rows, &count))) return nullptr;
+    if (count > INT32_MAX || (count && !rows)) {
+        check(env, FT_STORAGE_ERROR);
+        return nullptr;
+    }
+    auto type = env->FindClass("io/awsft/transfer/TransferStore$QueueRecord");
+    if (!type) return nullptr;
+    auto ctor = env->GetMethodID(type, "<init>", "([BIZ)V");
+    if (!ctor) return nullptr;
+    const auto length = static_cast<jsize>(count);
+    auto result = env->NewObjectArray(length, type, nullptr);
+    if (!result) return nullptr;
+    for (jsize i = 0; i < length; ++i) {
+        auto id = copyBytes(env, rows[i].task_id);
+        if (!id) return nullptr;
+        auto row = env->NewObject(type, ctor, id, static_cast<jint>(rows[i].direction),
+                                  rows[i].paused ? JNI_TRUE : JNI_FALSE);
+        env->DeleteLocalRef(id);
+        if (!row) return nullptr;
+        env->SetObjectArrayElement(result, i, row);
+        env->DeleteLocalRef(row);
+        if (env->ExceptionCheck()) return nullptr;
+    }
+    return result;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_awsft_transfer_TransferStore_nativeQueueChange(JNIEnv* env, jclass, jbyteArray directory, jbyteArray scope,
+                                                     jbyteArray task, jint action, jint direction,
+                                                     jboolean paused) noexcept {
+    Access db;
+    if (!readBytes(env, task, db.task) || !db.open(env, directory, scope)) return;
+    auto* store = db.store.get();
+    switch (action) {
+        case 0: check(env, ft_store_queue_add(store, db.task, direction, paused)); break;
+        case 1: check(env, ft_store_queue_pause(store, db.task, paused)); break;
+        case 2: check(env, ft_store_queue_remove(store, db.task)); break;
+        default: check(env, FT_INVALID); break;
+    }
 }

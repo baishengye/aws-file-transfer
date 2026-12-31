@@ -15,6 +15,7 @@ JAVA = SOURCE / "java/io/awsft/transfer"
 # 以首片断点开始，第一次调用可以触发明确过期或拒绝。整个测试无网络或设备依赖。
 STUB = r"""
 #include "file_transfer_multipart.h"
+#include "runtime/scheduler.h"
 #include <cstring>
 #include <initializer_list>
 #include <jni.h>
@@ -81,6 +82,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_awsft_transfer_TransferStore_nat
 
 
 PROBE = r"""
+import io.awsft.transfer.S3Transfer;
 import io.awsft.transfer.S3Transfer.*;
 import io.awsft.transfer.TransferQueue;
 import io.awsft.transfer.TransferStore;
@@ -93,6 +95,9 @@ public final class QueueCheck {
         return new Target("https://example.invalid", "region", "bucket", "key", "id", "secret", token, 123456789L);
     }
     static final Target OK = target("ok"), EXPIRED = target("expired");
+    static Target object(String key) {
+        return new Target("https://example.invalid", "region", "bucket", key, "id", "secret", "ok", 123456789L);
+    }
     static Options plan(String id, int count) { return new Options("/sandbox", "x", id, 5242880, count, 0); }
 
     static void failure(Future<Progress> job, String expected) throws Exception {
@@ -119,7 +124,7 @@ public final class QueueCheck {
                     s -> { running.countDown(); await(release); });
             await(running);
             Future<Progress> both = queue.download(OK, "file", plan("b", 2), null, null);
-            Future<Progress> last = queue.upload(OK, 0, plan("other", 1), null,
+            Future<Progress> last = queue.upload(object("other"), 0, plan("other", 1), null,
                     s -> { next.countDown(); await(release); });
             failure(queue.download(OK, "file", plan("a", 1), null, null), "FT_BUSY");
             failure(queue.upload(OK, 0, plan("b", 1), null, null), "FT_BUSY");
@@ -133,7 +138,7 @@ public final class QueueCheck {
             assert queue.cancelQueued("/sandbox", "x", "b") && both.isCancelled();
             try { both.get(); throw new AssertionError(); } catch (CancellationException expected) {}
             await(next);
-            Future<Progress> fresh = queue.upload(OK, 0, plan("b", 1), null, null);
+            Future<Progress> fresh = queue.upload(object("b"), 0, plan("b", 1), null, null);
             assert !both.cancel(true) && fresh.cancel(true);
             release.countDown();
             assert first.get().completed && last.get().completed;
@@ -188,6 +193,33 @@ public final class QueueCheck {
         }
     }
 
+    static void closeOrder() throws Exception {
+        TransferQueue queue = new TransferQueue();
+        CountDownLatch running = new CountDownLatch(1), release = new CountDownLatch(1);
+        try {
+            Future<Progress> first = queue.upload(OK, 0, plan("a", 1), null,
+                    s -> { running.countDown(); await(release); });
+            await(running);
+            Future<Progress> head = queue.download(OK, "first", plan("b", 2), null, null);
+            Future<Progress> tail = queue.download(OK, "second", plan("c", 1), null, null);
+            assert S3Transfer.stats().waiting == 2;
+            // 保持队列锁，确保异步派发再退出的假撤回不能通过断言。
+            synchronized (queue) {
+                assert !queue.close().isDone();
+                assert head.isDone() && tail.isDone();
+                Stats stats = S3Transfer.stats();
+                assert stats.running == 1 && stats.reservedRequests == 1 && stats.waiting == 0;
+            }
+            failure(head, "FT_CLOSED");
+            failure(tail, "FT_CLOSED");
+            release.countDown();
+            assert first.get().completed;
+        } finally {
+            release.countDown();
+            queue.close().get(3, TimeUnit.SECONDS);
+        }
+    }
+
     static void closeConcurrent() throws Exception {
         TransferQueue queue = new TransferQueue();
         CountDownLatch started = new CountDownLatch(2), release = new CountDownLatch(1);
@@ -200,7 +232,7 @@ public final class QueueCheck {
                 seen.incrementAndGet(); started.countDown(); await(release);
             });
             await(started);
-            Future<Progress> other = queue.upload(OK, 0, plan("h", 1), null, null);
+            Future<Progress> other = queue.upload(object("h"), 0, plan("h", 1), null, null);
             Future<Void> closing = queue.close();
             assert queue.close() == closing && !closing.isDone() && !closing.cancel(true);
             failure(other, "FT_CLOSED");
@@ -215,9 +247,105 @@ public final class QueueCheck {
         }
     }
 
+    static void global() throws Exception {
+        TransferQueue a = new TransferQueue(), b = new TransferQueue();
+        CountDownLatch running = new CountDownLatch(1), release = new CountDownLatch(1);
+        S3Transfer.configure(1, 1, 1);
+        try {
+            Future<Progress> first = a.upload(OK, 0, plan("a", 2), null,
+                    s -> { running.countDown(); await(release); });
+            await(running);
+            Target same = new Target("https://EXAMPLE.invalid:0443", "r", "bucket", "key", "b", "c", "d", 1);
+            failure(b.upload(same, 0, plan("b", 1), null, null), "FT_CONFLICT");
+            failure(b.download(OK, "📄", plan("a", 1), null, null), "FT_BUSY");
+            Future<Progress> next = b.download(OK, "📄", plan("next", 1), null, null);
+            failure(a.download(OK, "📄", plan("conflict", 1), null, null), "FT_CONFLICT");
+            Stats stats = S3Transfer.stats();
+            assert stats.running == 1 && stats.reservedRequests == 1 && stats.waiting == 1;
+            assert !a.cancelQueued("/sandbox", "x", "next");
+            release.countDown();
+            assert first.get().completed && next.get().completed;
+            stats = S3Transfer.stats();
+            assert stats.running == 0 && stats.reservedRequests == 0 && stats.waiting == 0;
+        } finally {
+            release.countDown();
+            a.close().get(3, TimeUnit.SECONDS);
+            b.close().get(3, TimeUnit.SECONDS);
+            S3Transfer.configure(2, 2, 2);
+        }
+    }
+
+    static void reject(String code, Runnable work) {
+        try { work.run(); throw new AssertionError("missing " + code); }
+        catch (IllegalStateException failure) { assert code.equals(failure.getMessage()); }
+    }
+
+    static void limits() throws Exception {
+        reject("FT_INVALID", () -> plan("small", 0));
+        reject("FT_INVALID", () -> plan("large", 5));
+        reject("FT_INVALID", () -> S3Transfer.configure(9, 4, 32));
+        reject("FT_INVALID", () -> S3Transfer.configure(8, 5, 32));
+        reject("FT_INVALID", () -> S3Transfer.configure(8, 4, 33));
+        reject("FT_INVALID", () -> S3Transfer.configure(8, 4, 32, 0, 1));
+        reject("FT_INVALID", () -> S3Transfer.configure(8, 4, 32, 1, 9));
+        // 上传名额已满时，排在另一个上传之后的下载可执行，仍受下载方向上限约束。
+        S3Transfer.configure(8, 4, 32, 1, 2);
+        try (Task first = Task.claimUpload(plan("a", 4), object("a"));
+             Task second = Task.claimUpload(plan("b", 4), object("b"));
+             Task one = Task.claimDownload(plan("x", 3), "x");
+             Task two = Task.claimDownload(plan("y", 2), "y");
+             Task three = Task.claimDownload(plan("z", 1), "z")) {
+            first.enqueue();
+            second.enqueue();
+            one.enqueue();
+            two.enqueue();
+            three.enqueue();
+            Stats stats = S3Transfer.stats();
+            assert stats.running == 3 && stats.waiting == 2 && stats.reservedRequests == 9;
+            assert !one.withdraw() && !two.withdraw() && three.withdraw();
+            reject("FT_BUSY", () -> S3Transfer.configure(2, 2, 2, 1, 1));
+            first.finish();
+            assert !second.withdraw();
+            stats = S3Transfer.stats();
+            assert stats.running == 3 && stats.waiting == 0 && stats.reservedRequests == 9;
+        }
+        // 默认两个总名额，四片请求只能占两个。三参数配置应清除旧方向限制。
+        S3Transfer.configure();
+        try (Task a = Task.claimUpload(plan("a", 4), object("a"));
+             Task b = Task.claimUpload(plan("b", 1), object("b"))) {
+            a.enqueue();
+            b.enqueue();
+            Stats stats = S3Transfer.stats();
+            assert stats.running == 1 && stats.waiting == 1 && stats.reservedRequests == 2;
+        }
+        S3Transfer.configure(8, 4, 32);
+        TransferQueue queue = new TransferQueue();
+        CountDownLatch started = new CountDownLatch(8), release = new CountDownLatch(1);
+        List<Future<Progress>> jobs = new ArrayList<>();
+        try {
+            for (int i = 0; i < 8; i++) {
+                String key = "parallel-" + i;
+                jobs.add(queue.upload(object(key), 0, plan(key, 4), null,
+                        sample -> { started.countDown(); await(release); }));
+            }
+            await(started);
+            Stats stats = S3Transfer.stats();
+            assert stats.running == 8 && stats.waiting == 0 && stats.reservedRequests == 32;
+            release.countDown();
+            for (Future<Progress> job : jobs) assert job.get().completed;
+        } finally {
+            release.countDown();
+            queue.close().get(3, TimeUnit.SECONDS);
+            S3Transfer.configure();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        limits();
+        global();
         fifo();
         refresh();
+        closeOrder();
         closeConcurrent();
     }
 }
@@ -244,7 +372,8 @@ class AndroidQueueTests(unittest.TestCase):
             opts = dict(cwd=folder, timeout=45, check=True)
             subprocess.run(["clang++", "-std=c++17", "-shared", "-fPIC", "-I", jdk / "include",
                             "-I", jdk / "include" / platform, "-I", ROOT / "include",
-                            SOURCE / "cpp/transfer_jni.cpp", "stub.cpp", "-o", library], **opts)
+                            "-I", ROOT / "src", SOURCE / "cpp/transfer_jni.cpp", SOURCE / "cpp/scheduler_jni.cpp",
+                            "stub.cpp", "-o", library], **opts)
             subprocess.run([jdk / "bin/javac", "--release", "8", "-Xlint:all,-options", "-Werror", "-d", ".",
                             JAVA / "S3Transfer.java", JAVA / "TransferStore.java", JAVA / "TransferQueue.java",
                             "QueueCheck.java"], **opts)

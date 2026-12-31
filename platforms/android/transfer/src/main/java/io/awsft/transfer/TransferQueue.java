@@ -3,26 +3,26 @@ package io.awsft.transfer;
 import io.awsft.transfer.S3Transfer.Options;
 import io.awsft.transfer.S3Transfer.Progress;
 import io.awsft.transfer.S3Transfer.Target;
+import io.awsft.transfer.S3Transfer.Task;
 import io.awsft.transfer.TransferStore.Snapshot;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * 线程安全的分片传输队列。每个实例有两个分片并发名额，按任务的 concurrency 占用，
- * 严格按入队顺序分配，队首需要两个名额时后面的任务不能插队。仅支持 maxParts 为 0 的任务。
- * 等待项只保存在内存中，退出进程后由宿主重新提交。已有断点可通过 recoverable 查询。
+ * 线程安全的分片传输队列。所有实例与直接调用共用进程内调度预算，由 S3Transfer.configure 设置，
+ * 方向限额已满时允许另一方向继续。可执行任务按入队顺序分配名额。仅支持 maxParts 为 0 的任务。
+ * 这里的等待项只保存在内存中。已有断点可通过 recoverable 查询，持久化排队请使用 ManagedTask。
  *
  * <p>重复提交同一目录、scope 和 taskId 返回 FT_BUSY，关闭后提交返回 FT_CLOSED。
  * 传输错误通过 Future.get() 抛出的 ExecutionException 的 cause 获取固定 FT_ 错误码。
@@ -60,11 +60,13 @@ public final class TransferQueue {
         }
     }
 
-    private final ExecutorService workers = Executors.newFixedThreadPool(2);
-    private final ArrayDeque<Entry> waiting = new ArrayDeque<>();
-    private final Map<List<String>, Entry> accepted = new HashMap<>();
+    // 只在获准的任务提交时创建线程，不预启动。短时并发结束后回收空闲线程。
+    private final ThreadPoolExecutor workers = new ThreadPoolExecutor(
+            S3Transfer.MAX_CONCURRENT_FILES, S3Transfer.MAX_CONCURRENT_FILES, 30, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>());
+    public TransferQueue() { workers.allowCoreThreadTimeOut(true); }
+    private final Map<List<String>, Entry> accepted = new LinkedHashMap<>();
     private final Ticket<Void> drained = new Ticket<>();
-    private int available = 2;
     private int scans;
     private volatile boolean closing;
 
@@ -73,8 +75,8 @@ public final class TransferQueue {
      * renew 和 listener 均可为空，未提供 renew 时过期错误直接交还给宿主。
      */
     public Future<Progress> upload(Target target, int fd, Options options, Renew renew, Listener listener) {
-        return enqueue(target, options, renew, listener,
-                (current, meter) -> S3Transfer.upload(current, fd, options, meter));
+        return enqueue(target, options, renew, listener, () -> Task.claimUpload(options, target),
+                (task, current, meter) -> task.upload(current, fd, meter));
     }
 
     /**
@@ -82,8 +84,8 @@ public final class TransferQueue {
      * renew 和 listener 均可为空。
      */
     public Future<Progress> download(Target target, String destination, Options options, Renew renew, Listener listener) {
-        return enqueue(target, options, renew, listener,
-                (current, meter) -> S3Transfer.download(current, destination, options, meter));
+        return enqueue(target, options, renew, listener, () -> Task.claimDownload(options, destination),
+                Task::download);
     }
 
     /**
@@ -140,13 +142,16 @@ public final class TransferQueue {
     public synchronized Future<Void> close() {
         if (!closing) {
             closing = true;
-            while (!waiting.isEmpty()) {
-                Entry entry = waiting.removeFirst();
-                accepted.remove(entry.key);
-                entry.work = null;
-                entry.result.completeExceptionally(error("FT_CLOSED"));
+            // 撤回队首会立即唤醒能放入剩余名额的后续任务。按登记顺序从尾部撤回，
+            // 避免关闭本队列时把原本等待的轻量任务放行。其他实例仍按全局顺序派发。
+            List<Entry> entries = new ArrayList<>(accepted.values());
+            for (int i = entries.size() - 1; i >= 0; --i) {
+                Entry entry = entries.get(i);
+                if (entry.task.withdraw()) {
+                    entry.release();
+                    entry.result.completeExceptionally(error("FT_CLOSED"));
+                }
             }
-            workers.shutdown();
             signalDrain();
         }
         return drained;
@@ -175,23 +180,26 @@ public final class TransferQueue {
 
     private final class Entry extends Ticket<Progress> {
         final List<String> key;
-        final int weight;
+        final Task task;
         java.util.function.Supplier<Progress> work;
 
-        Entry(Options options, java.util.function.Supplier<Progress> work) {
+        Entry(Options options, Task task) {
             key = Arrays.asList(options.directory(), options.scope(), options.taskId());
-            weight = options.concurrency();
-            this.work = work;
+            this.task = task;
+        }
+
+        void release() {
+            task.close();
+            accepted.remove(key);
+            work = null;
         }
 
         @Override public boolean cancel(boolean interrupt) {
             synchronized (TransferQueue.this) {
                 // 用入队对象本身匹配，旧 Future 不能撤回同一标识下的下一次提交。
-                if (!waiting.remove(this)) return false;
-                accepted.remove(key);
-                work = null;
+                if (accepted.get(key) != this || !task.withdraw()) return false;
+                release();
                 result.cancel(false);
-                dispatch();
                 return true;
             }
         }
@@ -199,41 +207,32 @@ public final class TransferQueue {
 
     @FunctionalInterface
     private interface Attempt {
-        Progress send(Target target, S3Transfer.Listener listener);
+        Progress send(Task task, Target target, S3Transfer.Listener listener);
     }
 
-    private synchronized Future<Progress> enqueue(Target target, Options options, Renew renew,
-                                                   Listener listener, Attempt request) {
-        if (closing || target == null || options == null || options.maxParts() != 0) {
-            Ticket<Progress> failed = new Ticket<>();
-            failed.result.completeExceptionally(error(closing ? "FT_CLOSED" : "FT_INVALID"));
-            return failed;
-        }
-        Entry entry = new Entry(options, () -> perform(target, renew, listener, request));
-        if (accepted.containsKey(entry.key)) {
-            entry.work = null;
-            entry.result.completeExceptionally(error("FT_BUSY"));
+    private synchronized Future<Progress> enqueue(Target target, Options options, Renew renew, Listener listener,
+                                                  java.util.function.Supplier<Task> claim, Attempt request) {
+        Task task = null;
+        try {
+            requireOpen();
+            if (target == null || options == null || options.maxParts() != 0) throw error("FT_INVALID");
+            task = claim.get();
+            Entry entry = new Entry(options, task);
+            entry.work = () -> perform(entry.task, target, renew, listener, request);
+            accepted.put(entry.key, entry);
+            task.enqueue();
+            // 可能在其他队列的锁内送达。只投递工作，不在回调线程获取本队列的锁。
+            // 已撤回的通知由 cancel 或 close 处理，不再投递。
+            task.ready().thenRun(() -> workers.execute(() -> run(entry)));
             return entry;
-        }
-        accepted.put(entry.key, entry);
-        waiting.addLast(entry);
-        dispatch();
-        return entry;
-    }
-
-    // 在同一个锁内检查队首、预留名额并提交线程池。文件 I/O、网络、续签和进度监听均在锁外执行。
-    private void dispatch() {
-        while (!closing && !waiting.isEmpty() && waiting.getFirst().weight <= available) {
-            Entry entry = waiting.removeFirst();
-            available -= entry.weight;
-            try {
-                workers.execute(() -> run(entry));
-            } catch (RuntimeException rejected) {
-                available += entry.weight;
-                accepted.remove(entry.key);
-                entry.work = null;
-                entry.result.completeExceptionally(error("FT_INTERNAL"));
+        } catch (RuntimeException failure) {
+            if (task != null) {
+                accepted.remove(Arrays.asList(options.directory(), options.scope(), options.taskId()));
+                task.close();
             }
+            Ticket<Progress> failed = new Ticket<>();
+            failed.result.completeExceptionally(failure);
+            return failed;
         }
     }
 
@@ -247,24 +246,25 @@ public final class TransferQueue {
             failure = thrown;
         }
         synchronized (this) {
-            available += entry.weight;
-            accepted.remove(entry.key);
-            entry.work = null;
+            entry.release();
             if (failure == null) entry.result.complete(value);
             else entry.result.completeExceptionally(failure);
-            dispatch();
             signalDrain();
         }
     }
 
     private void signalDrain() {
-        if (closing && accepted.isEmpty() && scans == 0) drained.result.complete(null);
+        // 最后一次就绪通知可能正从另一个线程发出，等已接单任务全部退出再关线程池。
+        if (closing && accepted.isEmpty() && scans == 0) {
+            workers.shutdown();
+            drained.result.complete(null);
+        }
     }
 
-    private Progress perform(Target original, Renew renew, Listener listener, Attempt request) {
+    private Progress perform(Task task, Target original, Renew renew, Listener listener, Attempt request) {
         Meter meter = listener == null ? null : new Meter(listener);
         try {
-            return request.send(original, meter);
+            return request.send(task, original, meter);
         } catch (IllegalStateException first) {
             if (!"FT_EXPIRED".equals(first.getMessage()) || renew == null) throw first;
         }
@@ -282,7 +282,7 @@ public final class TransferQueue {
         if (fresh == null) throw error("FT_EXPIRED");
         if (!original.sameResource(fresh)) throw error("FT_CHANGED");
         // 续签和第二次调用仍占用原并发名额。第二次过期不再循环。
-        return request.send(fresh, meter);
+        return request.send(task, fresh, meter);
     }
 
     private final class Meter implements S3Transfer.Listener {

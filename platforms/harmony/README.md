@@ -106,7 +106,7 @@ function watch(client: TransferClient, render: (event: TransferProgressEvent) =>
 
 ### 并发和授权
 
-`new TransferClient()` 适用于 `maxParts: 0` 的任务。通过同一个实例控制并发，每个实例最多两个活动任务，预留的分片并发数合计最多为 2，超出返回 `FT_BUSY`。不同实例和直接调用静态方法不共享这个配额。异步续签由宿主提供，回调应设置超时。只在明确收到 `FT_EXPIRED` 后续签一次。并发请求退出后再打开同一任务，使用新的授权补齐未确认片。普通拒绝访问不会续签。
+`new TransferClient()` 适用于 `maxParts: 0` 的任务。所有实例、直接分片调用和桥接调用共享同一进程的原生预算。名额不足时排队，重复提交同一任务返回 `FT_BUSY`。异步续签由宿主提供，回调应设置超时。只在明确收到 `FT_EXPIRED` 后续签一次。并发请求退出后再打开同一任务，使用新的授权补齐未确认片。普通拒绝访问不会续签。
 
 ```ts
 import { TransferClient, TransferOptions, TransferProgress, S3Target } from 'aws-s3-file-transfer'
@@ -124,9 +124,49 @@ async function fetchReport(target: S3Target, options: TransferOptions,
 
 关闭客户端会停止接收新任务并等待已经进入的调用结束。不要在续签回调内等待同一实例关闭。上传时须在整个调用结束后再关闭源 fd。收到 `FT_UNCERTAIN` 表示上传合并结果无法确认，先核实对象归属和内容，禁止直接重放合并。下载中断在发布阶段时，用同一任务重新调用下载即可核对文件并补交成功记录。
 
+### 全局调度与托管任务
+
+应用可在首次创建任务前调用 `TransferScheduler.configure(files, parts, requests, uploads, downloads)`。存在实例时修改会收到 `FT_BUSY`。全部任务关闭后调用 `TransferScheduler.configure()` 恢复默认值。
+
+| 参数 | 取值范围 | 默认值 | 用途 |
+| --- | --- | --- | --- |
+| `files` | 1 至 8 | 2 | 并行文件总数 |
+| `parts` | 1 至 4 | 2 | 单个文件可占用的分片名额 |
+| `requests` | 1 至 32 | 2 | 进程内所有分片任务共享的请求名额 |
+| `uploads` | 1 至 8 | 同 `files` | 同时上传的文件数 |
+| `downloads` | 1 至 8 | 同 `files` | 同时下载的文件数 |
+
+例如 `TransferScheduler.configure(6, 3, 12, 2, 5)` 允许同时传输最多 6 个文件，其中最多 2 个上传、最多 5 个下载。只传前三个参数时，上传与下载都可使用全部文件名额。单任务的 `concurrency` 取 1 至 4 的整数，实际预留取该值、`parts` 与 `requests` 的最小值。增加全局上限时，单任务仍按自己申请的并发数运行。
+
+`TransferScheduler.stats()` 返回运行数、等待数和已分配的请求名额。等待名额期间不占用传输线程。获准的分片传输使用独立的原生工作线程，最多 8 个，保留 N-API 工作池处理任务库与控制命令。并发上限表示预留预算，实际并发还受剩余分片和设备资源限制。
+
+使用 `TransferManager` 可直接获得任务句柄。每个句柄独占任务标识和写入目标，暂停时归还并发名额并保留目标。不同作用域写同一上传对象或同一目录中的同一下载文件会返回 `FT_CONFLICT`。同一目录、作用域和任务标识重复提交返回 `FT_BUSY`。在其他进程或其他设备同时写入同一远端对象时仍需由业务方协调。
+
+```ts
+import { TransferManager, TransferOptions, TransferProgress, ManagedTask, S3Target } from 'aws-s3-file-transfer'
+
+function start(target: S3Target, sourceFd: number, options: TransferOptions,
+  render: (p: TransferProgress) => void, restore: boolean): ManagedTask {
+  // maxParts 设为 0。调用方在 result 结束后关闭 sourceFd，排队和暂停期间均须保持有效。
+  return TransferManager.upload(target, sourceFd, options, render, restore)
+}
+
+async function pauseAndResume(task: ManagedTask): Promise<TransferProgress> {
+  await task.ready
+  await task.pause()
+  await task.resume()
+  return task.result
+}
+```
+
+- `TransferManager.download(target, 'report.bin', options, render, restore)` 返回同样的句柄。宿主可分别绑定 `pause()`、`resume()`、`cancel()` 和 `close()` 到界面按钮。取消会清理分片。关闭会撤回等待任务、保留待办，已获准的传输继续至本轮结束。
+- `ready` 完成时已保存待办日志。成功完成或取消并清理后，SDK 移除待办标记。成功记录仍需在业务保存结果后调用 `TransferStore.acknowledge`。日志通过应用私有 SQLite 按目录和作用域隔离，只记录顺序、任务标识、传输方向和暂停状态。
+- 进程重启或授权过期后调用 `TransferManager.list(directory, scope)`。重新取得原文件和临时授权，提供同一任务的参数，并将 `restore` 设为 true。尚未建立断点的等待任务也能接管，已暂停的任务保持暂停。列表查询不会自动传输。
+- 进程可能在任务成功与待办移除之间退出。遇到 `FT_CONFLICT` 或 `FT_UNCERTAIN` 时先检查 `TransferStore.get`，按真实状态确认、清理或核实。确认没有执行者并处理完结果后可调用 `TransferStore.queueRemove(directory, scope, taskId)` 移除剩余的待办标记。
+
 ### 任务队列和恢复
 
-需要排队时使用 `new TransferQueue()`。同一实例按入队顺序分配两个并发名额，每个任务按 `concurrency` 占用一个或两个名额。调用 `upload` 或 `download` 时设置 `maxParts: 0`。进度中的 `bytesPerSecond` 和 `remainingSeconds` 根据本轮新增的传输字节估算，计入在途进度。重试回退时重新计时，缺少数据时为 null。上传源 fd 从入队到 Promise 结束均须保持有效。
+需要内存队列和自动续签时使用 `new TransferQueue()`。每次提交立即向原生调度器申请名额。上传或下载已达到各自的文件上限时，另一方向可以继续使用剩余名额。排在前面的可执行任务若还缺分片名额，后续小任务不会插队。调用 `upload` 或 `download` 时设置 `maxParts: 0`。进度中的 `bytesPerSecond` 和 `remainingSeconds` 根据本轮新增的传输字节估算，计入在途进度。重试回退时重新计时，缺少数据时为 null。上传源 fd 从入队到 Promise 结束均须保持有效。
 
 `cancelQueued(directory, scope, taskId)` 仅撤回等待中的任务。尚未启动的队列项只保存在内存中。进程重启后调用 `recoverable(directory, scope)` 可筛选已入库且允许运行的任务，宿主重新获取授权、打开原文件并提交。暂停、取消和合并结果待核实的上传不会自动继续。参见[真机队列示例](../../examples/harmony-probe/entry/src/main/ets/entryability/QueueTest.ets)。
 

@@ -23,6 +23,13 @@ struct StoredTask {
     std::string version, temporary;
 };
 
+/// 托管待办与分片任务独立，初次联网前也可以登记、暂停和恢复。
+struct QueueEntry {
+    std::string id;
+    Direction direction;
+    bool paused;
+};
+
 /// 上传时 etag 表示服务端分片回执，下载时记录该区间对应的对象版本。
 struct StoredPart {
     uint32_t number;
@@ -73,6 +80,10 @@ public:
     bool markCleaned(const std::string& id, uint64_t epoch);
     std::vector<std::string> pending();
     bool acknowledge(const std::string& id);
+    std::vector<QueueEntry> queue();
+    bool enqueue(const QueueEntry& entry);
+    bool pauseQueued(const std::string& id, bool paused);
+    void removeQueued(const std::string& id);
 private:
     bool recordPart(const StoredTask& task, const StoredPart& part);
     struct Impl;

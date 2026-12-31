@@ -1,5 +1,14 @@
 {
     global:
+        ft_scheduler_configure;
+        ft_scheduler_configure_ex;
+        ft_scheduler_stats;
+        ft_scheduler_claim;
+        ft_scheduler_enqueue;
+        ft_scheduler_on_ready;
+        ft_scheduler_withdraw;
+        ft_scheduler_finish;
+        ft_scheduler_release;
         ft_s3_put_fd;
         ft_s3_get_fd;
         ft_s3_upload_fd;

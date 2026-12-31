@@ -38,7 +38,7 @@ export interface S3Result {
   readonly etag: string;
 }
 
-/** 分片传输的任务标识和调度参数。所有字段必填，数值参数均为整数。 */
+/** 分片传输的任务标识和调度参数。数值参数均为整数。 */
 export interface TransferOptions {
   /** 已存在的应用私有目录绝对路径，最多 4095 个 UTF-8 字节。任务库和下载文件位于该目录下。 */
   readonly directory: string;
@@ -48,10 +48,12 @@ export interface TransferOptions {
   readonly taskId: string;
   /** 单位为字节。上传片长 5 至 8 MiB，下载段长 256 KiB 至 8 MiB。末片可以更短，恢复和清理沿用原值。 */
   readonly partBytes: number;
-  /** 同时在途的分片请求上限，取 1 或 2。 */
+  /** 单文件请求的分片并发数，取 1 至 4 的整数，受全局预算约束。 */
   readonly concurrency: number;
   /** 本次调用最多传输的片数。0 表示处理全部剩余分片，1 至 10000 表示分批处理。 */
   readonly maxParts: number;
+  /** 调度器签发的临时句柄，仅供已获准的任务使用。普通调用省略，由原生层自动分配。 */
+  readonly ticket?: number;
 }
 
 /** 分片传输进度。字节数以十进制字符串保留 64 位整数精度。 */
@@ -143,3 +145,23 @@ export const download: (target: S3Target, destination: string, options: Transfer
  * @returns 清理后 Promise 完成。尚未取消时以 FT_CONFLICT 拒绝，收到 FT_BUSY 时待原任务结束后重试。
  */
 export const cleanup: (target: S3Target, options: TransferOptions, caDirectory: string) => Promise<void>;
+
+/** 当前进程内所有实例共享的调度统计。 */
+export interface TransferStats {
+  /** 已分配执行名额的任务数。 */
+  readonly running: number;
+  /** 正在排队的任务数，暂停任务除外。 */
+  readonly waiting: number;
+  /** 已分配的分片请求名额，并非实时网络连接数。 */
+  readonly reservedRequests: number;
+}
+
+export const configure: (files: number, parts: number, requests: number, uploads: number, downloads: number) => void;
+export const stats: () => TransferStats;
+export const claim: (options: TransferOptions, direction: string, name: string, bucket?: string,
+  objectKey?: string) => number;
+export const enqueue: (ticket: number) => void;
+export const ready: (ticket: number) => Promise<void>;
+export const withdraw: (ticket: number) => boolean;
+export const finish: (ticket: number) => void;
+export const release: (ticket: number) => void;

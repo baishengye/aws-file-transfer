@@ -89,7 +89,10 @@ async function runFaults(client: TransferClient, source: number, filesDir: strin
   });
   const active = client.download(expired, 'renewed.bin', paired, renew,
     (value: TransferProgress): void => { direct.push(value); });
-  const competing = await rejected(client.download(expired, 'denied.bin', options(directory, run, 'extra', 1), renew));
+  // 客户端可并发处理不同任务。重复提交同一任务才会触发 FT_BUSY，换目标文件也不能绕开。
+  const competing = await rejected(client.download(expired, 'duplicate.bin', paired, renew));
+  const conflict = await rejected(client.download(expired, 'renewed.bin', options(directory, run, 'extra', 1), renew));
+  if (conflict !== 'FT_CONFLICT') return 'FAIL step=fault_conflict';
   const renewed = await active;
   // 记录实际通知数，包含分片内的进度，退订后两条通道都不能再收到通知。
   const delivered = notifications.length;

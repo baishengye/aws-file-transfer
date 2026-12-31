@@ -107,9 +107,9 @@ static cleanup(target: S3Target, options: TransferOptions): Promise<void>
 
 **返回值**　清理完成后 Promise 成功且无返回值。任务尚未取消时以 FT_CONFLICT 拒绝。目标绑定或临时文件身份变化时以 FT_CHANGED 拒绝。若以 FT_BUSY 拒绝，应等待原传输结束后重试。
 
-### [TransferClient](../platforms/harmony/transfer/Index.ets#L171)
+### [TransferClient](../platforms/harmony/transfer/Index.ets#L176)
 
-使用 new TransferClient() 创建客户端。每个实例最多执行两个任务，所有任务预留的 concurrency 之和不超过 2。同一目录、scope 和任务 ID 标识同一任务。重复提交或超出并发上限时以 FT_BUSY 拒绝，不排队。仅支持 maxParts 为 0 的任务，分批传输请使用 ResumableTransfer。调用时复制目标和任务参数。仅在原生传输返回 FT_EXPIRED 后调用一次 renew，使用新凭证重试一次。续签期间仍占用任务和并发名额。续签异常以 FT_EXPIRED 拒绝，变更 endpoint、region、bucket 或 objectKey 时以 FT_CHANGED 拒绝。
+使用 new TransferClient() 创建客户端。多个客户端与队列共享 TransferScheduler 的并发预算。同一目录、scope 和任务 ID 标识同一任务。重复提交以 FT_BUSY 拒绝，名额不足时在原生层排队。仅支持 maxParts 为 0 的任务，分批传输请使用 ResumableTransfer。调用时复制目标和任务参数。仅在原生传输返回 FT_EXPIRED 后调用一次 renew，使用新凭证重试一次。续签期间仍占用任务和并发名额。续签异常以 FT_EXPIRED 拒绝，变更 endpoint、region、bucket 或 objectKey 时以 FT_CHANGED 拒绝。
 
 #### TransferClient.subscribe
 
@@ -167,9 +167,67 @@ close(): Promise<void>
 
 **返回值**　所有在途调用结束后 Promise 完成。重复调用返回同一个 Promise，已关闭的实例不能重新打开。
 
-### [TransferStore](../platforms/harmony/transfer/Index.ets#L361)
+### [TransferStore](../platforms/harmony/transfer/Index.ets#L367)
 
 查询和控制应用私有目录中的持久化任务，确认宿主已处理的成功结果。仅可更改活动任务的执行意图，重复设置同一意图不会重置进度。正在合并上传、发布下载文件或已成功的任务若收到暂停、恢复或取消请求，Promise 将以 FT_CONFLICT 拒绝。同一任务始终使用创建时的目录和 scope。scope 为非空稳定标识，最多 100 个 UTF-8 字节，应区分环境、租户和账号，不得包含凭证。参数无效或存储操作失败时 Promise 分别以FT_INVALID 或 FT_STORAGE_ERROR 拒绝。
+
+#### TransferStore.queueList
+
+```ts
+static queueList(directory: string, scope: string): Promise<QueueRecord[]>
+```
+
+列出重启后可接管的待办标记，不会自动打开文件或访问网络。
+
+- `directory`　私有任务目录。
+- `scope`　任务所属的隔离范围。
+
+**返回值**　按首次入队顺序排列的列表，包括正在执行或暂停的托管任务。
+
+#### TransferStore.queueAdd
+
+```ts
+static queueAdd(directory: string, scope: string, taskId: string, direction: string, paused: boolean): Promise<void>
+```
+
+保存待办标记。TransferManager 已自动维护此日志，底层桥接可以单独调用。
+
+- `directory`　私有任务目录。
+- `scope`　任务所属的隔离范围。
+- `taskId`　稳定的非敏感任务标识。
+- `direction`　upload 或 download。
+- `paused`　是否暂停。
+
+**返回值**　持久化后完成。重复添加返回 FT_BUSY。
+
+#### TransferStore.queuePause
+
+```ts
+static queuePause(directory: string, scope: string, taskId: string, paused: boolean): Promise<void>
+```
+
+更新日志中的暂停标记。已有传输断点时，须另外控制任务的执行意图。
+
+- `directory`　私有任务目录。
+- `scope`　任务所属的隔离范围。
+- `taskId`　已登记的任务标识。
+- `paused`　是否暂停。
+
+**返回值**　持久化后完成。
+
+#### TransferStore.queueRemove
+
+```ts
+static queueRemove(directory: string, scope: string, taskId: string): Promise<void>
+```
+
+仅删除待办日志，保留断点和未确认结果。请先关闭该任务的执行者。
+
+- `directory`　私有任务目录。
+- `scope`　任务所属的隔离范围。
+- `taskId`　要移除的任务标识。
+
+**返回值**　持久化后完成，可重复移除。
 
 #### TransferStore.get
 
@@ -267,9 +325,9 @@ static acknowledge(directory: string, scope: string, taskId: string): Promise<vo
 
 **返回值**　确认成功后 Promise 完成且无返回值，任务不存在或尚未成功时以 FT_CONFLICT 拒绝。
 
-### [TransferQueue](../platforms/harmony/transfer/Index.ets#L512)
+### [TransferQueue](../platforms/harmony/transfer/Index.ets#L580)
 
-使用 new TransferQueue() 创建内存队列。每个队列独享一个 TransferClient，按入队顺序启动任务。按 concurrency 占用 1 或 2 个名额，总计最多 2 个。队首需要两个名额时，后续任务不能插队。每个任务以目录、scope 和任务 ID 去重。重复排队或重复运行时以 FT_BUSY 拒绝。等待中的任务不写入数据库，进程退出后由宿主重新提交。已经开始的任务使用原有持久化断点。进度回调包含平均速度和预计剩余时间，成功仍以 completed 为准。
+使用 new TransferQueue() 创建内存队列。每个队列独享一个 TransferClient，按入队顺序启动任务。名额与其他实例共享，由 TransferScheduler 统一分配。某个方向已满时，另一方向仍可利用剩余名额。每个任务以目录、scope 和任务 ID 去重。重复排队或重复运行时以 FT_BUSY 拒绝。等待中的任务不写入数据库，进程退出后由宿主重新提交。已经开始的任务使用原有持久化断点。进度回调包含平均速度和预计剩余时间，成功仍以 completed 为准。
 
 #### TransferQueue.upload
 
@@ -342,7 +400,169 @@ close(): Promise<void>
 
 **返回值**　在途调用和任务查询结束后完成。重复关闭返回相同的 Promise。
 
-### [TransferQueueProgress](../platforms/harmony/transfer/Index.ets#L451)
+### [TransferScheduler](../platforms/harmony/transfer/Index.ets#L755)
+
+进程级原生调度器。所有分片任务、队列和桥接实例共享限制。常规使用只需 configure 和 stats，需要自行管理工作线程或跨语言控制时，按 claim、enqueue、ready、执行、finish、release 的顺序使用。
+
+#### TransferScheduler.configure
+
+```ts
+static configure(files: number = 2, parts: number = 2, requests: number = 2,
+    uploads: number = files, downloads: number = files): void
+```
+
+在创建任务前配置并发预算。仍有任务实例时返回 FT_BUSY。
+
+- `files`　同时执行的文件数上限，1 至 8，默认 2。
+- `parts`　每个文件的分片并发上限，1 至 4，默认 2。
+- `requests`　全进程分片名额上限，1 至 32，默认 2。
+- `uploads`　同时上传的文件数上限，1 至 8，省略时沿用 files。
+- `downloads`　同时下载的文件数上限，1 至 8，省略时沿用 files。
+
+#### TransferScheduler.stats
+
+```ts
+static stats(): TransferStats
+```
+
+获取同一时刻的全局调度统计。
+
+**返回值**　运行数、等待数及分片名额占用。
+
+#### TransferScheduler.claimUpload
+
+```ts
+static claimUpload(options: TransferOptions, endpoint: string, bucket: string, objectKey: string): number
+```
+
+占用任务和远端写入目标，直至调用 release。不同 scope 也不能同时写同一对象。
+
+- `options`　传输参数，不含 ticket。
+- `endpoint`　远端地址。
+- `bucket`　存储桶。
+- `objectKey`　目标对象原始键。
+
+**返回值**　仅在本进程有效的实例编号。任务重复返回 FT_BUSY，写目标冲突返回 FT_CONFLICT。
+
+#### TransferScheduler.claimDownload
+
+```ts
+static claimDownload(options: TransferOptions, destination: string): number
+```
+
+占用任务和本地写入目标，直至调用 release。
+
+- `options`　传输参数，不含 ticket。
+- `destination`　任务目录内的单个文件名。
+
+**返回值**　仅在本进程有效的实例编号。
+
+#### TransferScheduler.enqueue
+
+```ts
+static enqueue(ticket: number): void
+```
+
+申请全局文件、方向与分片名额。同方向按入队顺序分配。
+
+- `ticket`　已创建的实例编号。
+
+#### TransferScheduler.ready
+
+```ts
+static ready(ticket: number): Promise<void>
+```
+
+每轮入队后调用一次，不会占用传输线程。
+
+- `ticket`　已入队的实例编号。
+
+**返回值**　获准后完成，随后在 ResumableTransfer 的 options 中传入同一 ticket。
+
+#### TransferScheduler.withdraw
+
+```ts
+static withdraw(ticket: number): boolean
+```
+
+仅撤回仍在等待的申请，实例与目标保留。
+
+- `ticket`　已入队的实例编号。
+
+**返回值**　撤回成功返回 true。已执行的任务需要通过任务库控制。
+
+#### TransferScheduler.finish
+
+```ts
+static finish(ticket: number): void
+```
+
+本轮传输退出后归还名额，保留任务与写入目标。
+
+- `ticket`　实例编号。
+
+#### TransferScheduler.release
+
+```ts
+static release(ticket: number): void
+```
+
+销毁实例，释放名额和写入目标。必须等待原生网络调用退出。
+
+- `ticket`　实例编号。
+
+### [TransferManager](../platforms/harmony/transfer/Index.ets#L862)
+
+内置等待队列与任务句柄。宿主负责提供可用授权以及原始文件。日志不保存凭证或文件内容。调用失败后用 list 查看待办记录，重新提供与原任务一致的参数并传入 restore 为 true。
+
+#### TransferManager.upload
+
+```ts
+static upload(target: S3Target, fd: number, options: TransferOptions,
+    onProgress?: (progress: TransferProgress) => void, restore: boolean = false): ManagedTask
+```
+
+创建或接管一个分片上传。
+
+- `target`　目标及有效的临时授权。
+- `fd`　原始文件描述符，排队和暂停期间均需保持打开，直到 result 结束。
+- `options`　任务参数，maxParts 为 0，不传 ticket。
+- `onProgress`　可选进度回调。
+- `restore`　是否接管 list 中的任务。
+
+**返回值**　可暂停、恢复、取消和关闭的实例。
+
+#### TransferManager.download
+
+```ts
+static download(target: S3Target, destination: string, options: TransferOptions,
+    onProgress?: (progress: TransferProgress) => void, restore: boolean = false): ManagedTask
+```
+
+创建或接管一个分段下载。
+
+- `target`　目标及有效的临时授权。
+- `destination`　私有任务目录内的单个目标文件名。
+- `options`　任务参数，maxParts 为 0，不传 ticket。
+- `onProgress`　可选进度回调。
+- `restore`　是否接管 list 中的任务。
+
+**返回值**　可暂停、恢复、取消和关闭的实例。
+
+#### TransferManager.list
+
+```ts
+static list(directory: string, scope: string): Promise<QueueRecord[]>
+```
+
+查询当前待办日志，包括未开始的等待任务。
+
+- `directory`　私有任务目录。
+- `scope`　任务所属隔离范围。
+
+**返回值**　按首次入队顺序列出任务，不自动发起请求。
+
+### [TransferQueueProgress](../platforms/harmony/transfer/Index.ets#L513)
 
 排队任务的进度。按本轮新增的传输字节估算速度，包含在途字节。
 
@@ -352,6 +572,19 @@ close(): Promise<void>
 | --- | --- | --- |
 | `bytesPerSecond` | `number \| null` | 从本次起点到当前的平均字节数每秒。首次通知、未新增字节或时间不足时为 null。 |
 | `remainingSeconds` | `number \| null` | 按平均速度估计的剩余整秒数，向上取整。无法估算或等待合并、发布时为 null，成功后为 0。 |
+
+### [ManagedTask](../platforms/harmony/transfer/Index.ets#L846)
+
+一次托管任务的生命周期。每个控制命令独立完成，暂停不会结束 result。
+
+| 属性 | 类型 | 说明 |
+| --- | --- | --- |
+| `ready` | `Promise<void>` | 待办日志已经落盘，任务已入队或恢复为暂停。 |
+| `result` | `Promise<TransferProgress>` | 最终传输结果。取消、关闭未执行任务分别以 FT_CANCELED、FT_CLOSED 拒绝。 |
+| `pause` | `() => Promise<void>` | 暂停等待或在途任务，保留已确认的断点和写入目标。 |
+| `resume` | `() => Promise<void>` | 以原参数重新排队。 |
+| `cancel` | `() => Promise<void>` | 终止任务，清理未完成的分片和待办标记。 |
+| `close` | `() => Promise<void>` | 撤回未执行的申请并保留日志，已经获准的任务等待传输结束。 |
 
 ### [TransferSnapshot](../platforms/harmony/transfer/src/main/cpp/types/libftcore/Index.d.ts#L1)
 
@@ -368,6 +601,16 @@ close(): Promise<void>
 | `totalBytes` | `string` | 任务的总字节数，十进制。 |
 | `confirmedBytes` | `string` | 已持久确认的字节数，十进制，不含在途数据。 |
 | `pendingAck` | `boolean` | 为 true 时，宿主仍需处理成功结果并调用 acknowledge。 |
+
+### [QueueRecord](../platforms/harmony/transfer/src/main/cpp/types/libftcore/Index.d.ts#L77)
+
+等待日志中的任务，按首次入队顺序列出。不会保存临时授权、URI 或文件描述符。
+
+| 属性 | 类型 | 说明 |
+| --- | --- | --- |
+| `taskId` | `string` | 任务所属 scope 内的稳定标识。 |
+| `direction` | `'upload' \| 'download'` | 文件传输方向。 |
+| `paused` | `boolean` | 恢复时是否应保持暂停。 |
 
 ### [S3Target](../platforms/harmony/transfer/src/main/cpp/types/libfts3/Index.d.ts#L1)
 
@@ -406,7 +649,7 @@ close(): Promise<void>
 
 ### [TransferOptions](../platforms/harmony/transfer/src/main/cpp/types/libfts3/Index.d.ts#L41)
 
-分片传输的任务标识和调度参数。所有字段必填，数值参数均为整数。
+分片传输的任务标识和调度参数。数值参数均为整数。
 
 | 属性 | 类型 | 说明 |
 | --- | --- | --- |
@@ -414,10 +657,11 @@ close(): Promise<void>
 | `scope` | `string` | 用于隔离环境、租户和账号的非空标识，最多 100 个 UTF-8 字节，不得包含凭证。 |
 | `taskId` | `string` | 在同一 scope 内唯一的稳定任务 ID，长度为 1 至 255 个 UTF-8 字节。 |
 | `partBytes` | `number` | 单位为字节。上传片长 5 至 8 MiB，下载段长 256 KiB 至 8 MiB。末片可以更短，恢复和清理沿用原值。 |
-| `concurrency` | `number` | 同时在途的分片请求上限，取 1 或 2。 |
+| `concurrency` | `number` | 单文件请求的分片并发数，取 1 至 4 的整数，受全局预算约束。 |
 | `maxParts` | `number` | 本次调用最多传输的片数。0 表示处理全部剩余分片，1 至 10000 表示分批处理。 |
+| `ticket?` | `number` | 调度器签发的临时句柄，仅供已获准的任务使用。普通调用省略，由原生层自动分配。 |
 
-### [TransferProgress](../platforms/harmony/transfer/src/main/cpp/types/libfts3/Index.d.ts#L57)
+### [TransferProgress](../platforms/harmony/transfer/src/main/cpp/types/libfts3/Index.d.ts#L59)
 
 分片传输进度。字节数以十进制字符串保留 64 位整数精度。
 
@@ -432,7 +676,7 @@ close(): Promise<void>
 | `etag` | `string` | 完成时返回带双引号的对象 ETag，未完成时为空字符串。 |
 | `peakInFlight` | `number` | 本次调用观测到的在途请求并发峰值。 |
 
-### [TransferProgressEvent](../platforms/harmony/transfer/src/main/cpp/types/libfts3/Index.d.ts#L77)
+### [TransferProgressEvent](../platforms/harmony/transfer/src/main/cpp/types/libfts3/Index.d.ts#L79)
 
 客户端订阅事件。只包含任务标识和计数，不包含文件内容或授权。
 
@@ -442,6 +686,16 @@ close(): Promise<void>
 | `taskId` | `string` | 宿主指定的任务 ID。 |
 | `direction` | `'upload' \| 'download'` | 上传或下载。 |
 | `progress` | `TransferProgress` | 本次通知对应的进度快照。 |
+
+### [TransferStats](../platforms/harmony/transfer/src/main/cpp/types/libfts3/Index.d.ts#L149)
+
+当前进程内所有实例共享的调度统计。
+
+| 属性 | 类型 | 说明 |
+| --- | --- | --- |
+| `running` | `number` | 已分配执行名额的任务数。 |
+| `waiting` | `number` | 正在排队的任务数，暂停任务除外。 |
+| `reservedRequests` | `number` | 已分配的分片请求名额，并非实时网络连接数。 |
 
 <a id="c-store"></a>
 
@@ -459,9 +713,9 @@ close(): Promise<void>
 
 新任务以 FT_ACTIVE、FT_RUN 和代次 1 开始。派发请求时保存当前代次，提交回执时传回派发时的值。变更意图、接管执行、更换下载临时文件或回退合并与发布阶段后，通过 ft_store_get() 读取新代次。旧请求不得改用新代次补交回执。上传合并或下载发布前先进入 FT_FINALIZING，核实结果后再确认成功。重启后通过 ft_store_unfinished() 找到待继续、待核实或待清理的任务。成功结果在宿主确认前保留，可通过 ft_store_pending() 单独获取。
 
-[`ft_abi_version`](#ft_abi_version) · [`ft_store_open`](#ft_store_open) · [`ft_store_close`](#ft_store_close) · [`ft_store_create_upload`](#ft_store_create_upload) · [`ft_store_create_download`](#ft_store_create_download) · [`ft_store_reset_download`](#ft_store_reset_download) · [`ft_store_commit_range`](#ft_store_commit_range) · [`ft_store_publishing`](#ft_store_publishing) · [`ft_store_finish_download`](#ft_store_finish_download) · [`ft_store_get`](#ft_store_get) · [`ft_store_change`](#ft_store_change) · [`ft_store_reopen`](#ft_store_reopen) · [`ft_store_bind_upload`](#ft_store_bind_upload) · [`ft_store_commit_part`](#ft_store_commit_part) · [`ft_store_discard_part`](#ft_store_discard_part) · [`ft_store_get_part`](#ft_store_get_part) · [`ft_store_finalizing`](#ft_store_finalizing) · [`ft_store_rollback_finalizing`](#ft_store_rollback_finalizing) · [`ft_store_finish`](#ft_store_finish) · [`ft_store_unfinished`](#ft_store_unfinished) · [`ft_store_mark_cleaned`](#ft_store_mark_cleaned) · [`ft_store_pending`](#ft_store_pending) · [`ft_store_acknowledge`](#ft_store_acknowledge)
+[`ft_abi_version`](#ft_abi_version) · [`ft_store_open`](#ft_store_open) · [`ft_store_close`](#ft_store_close) · [`ft_store_create_upload`](#ft_store_create_upload) · [`ft_store_create_download`](#ft_store_create_download) · [`ft_store_reset_download`](#ft_store_reset_download) · [`ft_store_commit_range`](#ft_store_commit_range) · [`ft_store_publishing`](#ft_store_publishing) · [`ft_store_finish_download`](#ft_store_finish_download) · [`ft_store_get`](#ft_store_get) · [`ft_store_change`](#ft_store_change) · [`ft_store_reopen`](#ft_store_reopen) · [`ft_store_bind_upload`](#ft_store_bind_upload) · [`ft_store_commit_part`](#ft_store_commit_part) · [`ft_store_discard_part`](#ft_store_discard_part) · [`ft_store_get_part`](#ft_store_get_part) · [`ft_store_finalizing`](#ft_store_finalizing) · [`ft_store_rollback_finalizing`](#ft_store_rollback_finalizing) · [`ft_store_finish`](#ft_store_finish) · [`ft_store_unfinished`](#ft_store_unfinished) · [`ft_store_mark_cleaned`](#ft_store_mark_cleaned) · [`ft_store_pending`](#ft_store_pending) · [`ft_store_acknowledge`](#ft_store_acknowledge) · [`ft_store_queue_list`](#ft_store_queue_list) · [`ft_store_queue_add`](#ft_store_queue_add) · [`ft_store_queue_pause`](#ft_store_queue_pause) · [`ft_store_queue_remove`](#ft_store_queue_remove)
 
-### [ft_task_view](../include/file_transfer.h#L80)
+### [ft_task_view](../include/file_transfer.h#L81)
 
 ft_store_get() 返回的任务快照。
 
@@ -485,6 +739,16 @@ ft_store_get() 返回的任务快照。
 | `const char *object_version;` | 下载时固定的远端对象版本标识。 |
 | `const char *temporary_id;` | 下载临时文件的身份标识，替换时必须更新，确认取消清理后清空。 |
 
+### [ft_queue_record](../include/file_transfer.h#L412)
+
+等待及运行中的托管任务。仅保存恢复所需的标识、方向和暂停意图。
+
+| C 字段声明 | 含义 |
+| --- | --- |
+| `const char *task_id;` | 非敏感任务标识。 |
+| `uint32_t direction;` | FT_UPLOAD 或 FT_DOWNLOAD。 |
+| `uint32_t paused;` | 1 表示宿主明确暂停。重启后需显式恢复。 |
+
 **FT_ABI_VERSION**　`1u`
 
 | 常量 | 数值 | 含义 |
@@ -496,6 +760,7 @@ ft_store_get() 返回的任务快照。
 | `FT_STORAGE_ERROR` | 4 | 目录检查、数据库打开、迁移或读写失败。 |
 | `FT_OUT_OF_MEMORY` | 5 | 分配内存失败。 |
 | `FT_INTERNAL` | 6 | 未归类的内部错误。 |
+| `FT_BUSY` | 13 | 任务已被持有或调度器正在使用。 |
 | `FT_RUN` | 0 | 允许执行当前阶段的操作。 |
 | `FT_PAUSE` | 1 | 暂停派发及回执提交，保留已确认进度。 |
 | `FT_CANCEL` | 2 | 取消后不可恢复，上传会话或临时文件由调用方负责清理。 |
@@ -507,7 +772,7 @@ ft_store_get() 返回的任务快照。
 
 <a id="ft_abi_version"></a>
 
-### [ft_abi_version](../include/file_transfer.h#L104)
+### [ft_abi_version](../include/file_transfer.h#L105)
 
 ```c
 uint32_t ft_abi_version(void);
@@ -519,7 +784,7 @@ uint32_t ft_abi_version(void);
 
 <a id="ft_store_open"></a>
 
-### [ft_store_open](../include/file_transfer.h#L110)
+### [ft_store_open](../include/file_transfer.h#L111)
 
 ```c
 ft_status ft_store_open(const char *private_directory, const char *scope, ft_store **out);
@@ -541,7 +806,7 @@ ft_status ft_store_open(const char *private_directory, const char *scope, ft_sto
 
 <a id="ft_store_close"></a>
 
-### [ft_store_close](../include/file_transfer.h#L124)
+### [ft_store_close](../include/file_transfer.h#L125)
 
 ```c
 void ft_store_close(ft_store *store);
@@ -555,7 +820,7 @@ void ft_store_close(ft_store *store);
 
 <a id="ft_store_create_upload"></a>
 
-### [ft_store_create_upload](../include/file_transfer.h#L131)
+### [ft_store_create_upload](../include/file_transfer.h#L132)
 
 ```c
 ft_status ft_store_create_upload(ft_store *store, const char *task, const char *resource,
@@ -580,7 +845,7 @@ ft_status ft_store_create_upload(ft_store *store, const char *task, const char *
 
 <a id="ft_store_create_download"></a>
 
-### [ft_store_create_download](../include/file_transfer.h#L146)
+### [ft_store_create_download](../include/file_transfer.h#L147)
 
 ```c
 ft_status ft_store_create_download(ft_store *store, const char *task, const char *resource,
@@ -606,7 +871,7 @@ ft_status ft_store_create_download(ft_store *store, const char *task, const char
 
 <a id="ft_store_reset_download"></a>
 
-### [ft_store_reset_download](../include/file_transfer.h#L163)
+### [ft_store_reset_download](../include/file_transfer.h#L164)
 
 ```c
 ft_status ft_store_reset_download(ft_store *store, const char *task, uint64_t epoch,
@@ -627,7 +892,7 @@ ft_status ft_store_reset_download(ft_store *store, const char *task, uint64_t ep
 
 <a id="ft_store_commit_range"></a>
 
-### [ft_store_commit_range](../include/file_transfer.h#L175)
+### [ft_store_commit_range](../include/file_transfer.h#L176)
 
 ```c
 ft_status ft_store_commit_range(ft_store *store, const char *task, uint64_t epoch,
@@ -654,7 +919,7 @@ ft_status ft_store_commit_range(ft_store *store, const char *task, uint64_t epoc
 
 <a id="ft_store_publishing"></a>
 
-### [ft_store_publishing](../include/file_transfer.h#L192)
+### [ft_store_publishing](../include/file_transfer.h#L193)
 
 ```c
 ft_status ft_store_publishing(ft_store *store, const char *task, uint64_t epoch,
@@ -684,7 +949,7 @@ ft_status ft_store_publishing(ft_store *store, const char *task, uint64_t epoch,
 
 <a id="ft_store_finish_download"></a>
 
-### [ft_store_finish_download](../include/file_transfer.h#L209)
+### [ft_store_finish_download](../include/file_transfer.h#L210)
 
 ```c
 ft_status ft_store_finish_download(ft_store *store, const char *task, uint64_t epoch,
@@ -712,7 +977,7 @@ ft_status ft_store_finish_download(ft_store *store, const char *task, uint64_t e
 
 <a id="ft_store_get"></a>
 
-### [ft_store_get](../include/file_transfer.h#L226)
+### [ft_store_get](../include/file_transfer.h#L227)
 
 ```c
 ft_status ft_store_get(ft_store *store, const char *task, ft_task_view *out);
@@ -732,7 +997,7 @@ ft_status ft_store_get(ft_store *store, const char *task, ft_task_view *out);
 
 <a id="ft_store_change"></a>
 
-### [ft_store_change](../include/file_transfer.h#L238)
+### [ft_store_change](../include/file_transfer.h#L239)
 
 ```c
 ft_status ft_store_change(ft_store *store, const char *task, uint64_t epoch, uint32_t intent);
@@ -757,7 +1022,7 @@ ft_status ft_store_change(ft_store *store, const char *task, uint64_t epoch, uin
 
 <a id="ft_store_reopen"></a>
 
-### [ft_store_reopen](../include/file_transfer.h#L252)
+### [ft_store_reopen](../include/file_transfer.h#L253)
 
 ```c
 ft_status ft_store_reopen(ft_store *store, const char *task, uint64_t epoch);
@@ -776,7 +1041,7 @@ ft_status ft_store_reopen(ft_store *store, const char *task, uint64_t epoch);
 
 <a id="ft_store_bind_upload"></a>
 
-### [ft_store_bind_upload](../include/file_transfer.h#L262)
+### [ft_store_bind_upload](../include/file_transfer.h#L263)
 
 ```c
 ft_status ft_store_bind_upload(ft_store *store, const char *task, uint64_t epoch, const char *upload);
@@ -796,7 +1061,7 @@ ft_status ft_store_bind_upload(ft_store *store, const char *task, uint64_t epoch
 
 <a id="ft_store_commit_part"></a>
 
-### [ft_store_commit_part](../include/file_transfer.h#L273)
+### [ft_store_commit_part](../include/file_transfer.h#L274)
 
 ```c
 ft_status ft_store_commit_part(ft_store *store, const char *task, uint64_t epoch, const char *upload,
@@ -820,7 +1085,7 @@ ft_status ft_store_commit_part(ft_store *store, const char *task, uint64_t epoch
 
 <a id="ft_store_discard_part"></a>
 
-### [ft_store_discard_part](../include/file_transfer.h#L288)
+### [ft_store_discard_part](../include/file_transfer.h#L289)
 
 ```c
 ft_status ft_store_discard_part(ft_store *store, const char *task, uint64_t epoch,
@@ -846,7 +1111,7 @@ ft_status ft_store_discard_part(ft_store *store, const char *task, uint64_t epoc
 
 <a id="ft_store_get_part"></a>
 
-### [ft_store_get_part](../include/file_transfer.h#L304)
+### [ft_store_get_part](../include/file_transfer.h#L305)
 
 ```c
 ft_status ft_store_get_part(ft_store *store, const char *task, uint32_t number,
@@ -869,7 +1134,7 @@ ft_status ft_store_get_part(ft_store *store, const char *task, uint32_t number,
 
 <a id="ft_store_finalizing"></a>
 
-### [ft_store_finalizing](../include/file_transfer.h#L319)
+### [ft_store_finalizing](../include/file_transfer.h#L320)
 
 ```c
 ft_status ft_store_finalizing(ft_store *store, const char *task, uint64_t epoch, const char *upload);
@@ -891,7 +1156,7 @@ ft_status ft_store_finalizing(ft_store *store, const char *task, uint64_t epoch,
 
 <a id="ft_store_rollback_finalizing"></a>
 
-### [ft_store_rollback_finalizing](../include/file_transfer.h#L331)
+### [ft_store_rollback_finalizing](../include/file_transfer.h#L332)
 
 ```c
 ft_status ft_store_rollback_finalizing(ft_store *store, const char *task, uint64_t epoch,
@@ -918,7 +1183,7 @@ ft_status ft_store_rollback_finalizing(ft_store *store, const char *task, uint64
 
 <a id="ft_store_finish"></a>
 
-### [ft_store_finish](../include/file_transfer.h#L346)
+### [ft_store_finish](../include/file_transfer.h#L347)
 
 ```c
 ft_status ft_store_finish(ft_store *store, const char *task, uint64_t epoch, const char *upload,
@@ -942,7 +1207,7 @@ ft_status ft_store_finish(ft_store *store, const char *task, uint64_t epoch, con
 
 <a id="ft_store_unfinished"></a>
 
-### [ft_store_unfinished](../include/file_transfer.h#L360)
+### [ft_store_unfinished](../include/file_transfer.h#L361)
 
 ```c
 ft_status ft_store_unfinished(ft_store *store, const char *const **tasks, uint32_t *count);
@@ -969,7 +1234,7 @@ ft_status ft_store_unfinished(ft_store *store, const char *const **tasks, uint32
 
 <a id="ft_store_mark_cleaned"></a>
 
-### [ft_store_mark_cleaned](../include/file_transfer.h#L376)
+### [ft_store_mark_cleaned](../include/file_transfer.h#L377)
 
 ```c
 ft_status ft_store_mark_cleaned(ft_store *store, const char *task, uint64_t epoch);
@@ -994,7 +1259,7 @@ ft_status ft_store_mark_cleaned(ft_store *store, const char *task, uint64_t epoc
 
 <a id="ft_store_pending"></a>
 
-### [ft_store_pending](../include/file_transfer.h#L389)
+### [ft_store_pending](../include/file_transfer.h#L390)
 
 ```c
 ft_status ft_store_pending(ft_store *store, const char *const **tasks, uint32_t *count);
@@ -1015,7 +1280,7 @@ ft_status ft_store_pending(ft_store *store, const char *const **tasks, uint32_t 
 
 <a id="ft_store_acknowledge"></a>
 
-### [ft_store_acknowledge](../include/file_transfer.h#L401)
+### [ft_store_acknowledge](../include/file_transfer.h#L402)
 
 ```c
 ft_status ft_store_acknowledge(ft_store *store, const char *task);
@@ -1033,6 +1298,62 @@ ft_status ft_store_acknowledge(ft_store *store, const char *task);
 
 **说明**　进程可能在业务处理完成后、确认前退出。宿主应按任务标识幂等处理结果。
 
+<a id="ft_store_queue_list"></a>
+
+### [ft_store_queue_list](../include/file_transfer.h#L419)
+
+```c
+ft_status ft_store_queue_list(ft_store *store, const ft_queue_record **records, uint32_t *count);
+```
+
+按登记顺序读取本作用域的待办任务。由宿主重新提供文件位置及授权。
+
+- `store`（输入）　任务库句柄。
+- `records`（输出）　句柄持有的借用数组。为空时返回空指针。
+- `count`（输出）　记录数。
+
+<a id="ft_store_queue_add"></a>
+
+### [ft_store_queue_add](../include/file_transfer.h#L427)
+
+```c
+ft_status ft_store_queue_add(ft_store *store, const char *task_id, uint32_t direction, uint32_t paused);
+```
+
+在入队前登记待办任务。重复登记返回 FT_BUSY，不修改已有记录。
+
+- `store`（输入）　任务库句柄。
+- `task_id`（输入）　任务标识，最长 255 字节。
+- `direction`（输入）　FT_UPLOAD 或 FT_DOWNLOAD。
+- `paused`（输入）　0 或 1。
+
+<a id="ft_store_queue_pause"></a>
+
+### [ft_store_queue_pause](../include/file_transfer.h#L436)
+
+```c
+ft_status ft_store_queue_pause(ft_store *store, const char *task_id, uint32_t paused);
+```
+
+更新待办的暂停标记。记录缺失返回 FT_NOT_FOUND。执行中任务还需变更任务库意图。
+
+- `store`（输入）　任务库句柄。
+- `task_id`（输入）　任务标识。
+- `paused`（输入）　1 为暂停，0 为允许重新排队。
+
+<a id="ft_store_queue_remove"></a>
+
+### [ft_store_queue_remove](../include/file_transfer.h#L444)
+
+```c
+ft_status ft_store_queue_remove(ft_store *store, const char *task_id);
+```
+
+幂等删除待办，不改动分片断点及待确认结果。
+
+- `store`（输入）　任务库句柄。
+- `task_id`（输入）　任务标识。
+
 <a id="c-multipart"></a>
 
 ## C 接口 · [file_transfer_multipart.h](../include/file_transfer_multipart.h)
@@ -1045,9 +1366,9 @@ ft_status ft_store_acknowledge(ft_store *store, const char *task);
 
 调用前为选项和进度结构体填写 struct_size 以及 FT_ABI_VERSION。进度仅在 FT_OK 时有效。completed 为 0 时可以再次调用同一接口继续执行。成功任务在宿主调用 ft_store_acknowledge() 前可通过 ft_store_pending() 查询。零字节对象请使用整文件接口。
 
-[`ft_s3_upload_fd`](#ft_s3_upload_fd) · [`ft_s3_upload_fd_observed`](#ft_s3_upload_fd_observed) · [`ft_s3_verify_upload_fd`](#ft_s3_verify_upload_fd) · [`ft_s3_download_file`](#ft_s3_download_file) · [`ft_s3_download_file_observed`](#ft_s3_download_file_observed) · [`ft_s3_cleanup_cancelled`](#ft_s3_cleanup_cancelled)
+[`ft_s3_upload_fd`](#ft_s3_upload_fd) · [`ft_s3_upload_fd_observed`](#ft_s3_upload_fd_observed) · [`ft_s3_verify_upload_fd`](#ft_s3_verify_upload_fd) · [`ft_s3_download_file`](#ft_s3_download_file) · [`ft_s3_download_file_observed`](#ft_s3_download_file_observed) · [`ft_s3_cleanup_cancelled`](#ft_s3_cleanup_cancelled) · [`ft_scheduler_configure`](#ft_scheduler_configure) · [`ft_scheduler_configure_ex`](#ft_scheduler_configure_ex) · [`ft_scheduler_stats`](#ft_scheduler_stats) · [`ft_scheduler_claim`](#ft_scheduler_claim) · [`ft_scheduler_enqueue`](#ft_scheduler_enqueue) · [`ft_scheduler_on_ready`](#ft_scheduler_on_ready) · [`ft_scheduler_withdraw`](#ft_scheduler_withdraw) · [`ft_scheduler_finish`](#ft_scheduler_finish) · [`ft_scheduler_release`](#ft_scheduler_release)
 
-### [ft_progress_callback](../include/file_transfer_multipart.h#L57)
+### [ft_progress_callback](../include/file_transfer_multipart.h#L64)
 
 ```c
 typedef void (*ft_progress_callback)(const ft_transfer_progress *progress, void *user_data);
@@ -1060,7 +1381,18 @@ typedef void (*ft_progress_callback)(const ft_transfer_progress *progress, void 
 
 **说明**　分片传输中约每 200 毫秒采样，有变化就通知，无变化时约每秒补报原值。起点、分片确认、成功完成立即通知。进度展示用 transferred_bytes，断点用 confirmed_bytes。最后一片确认时 completed 仍为 0，只有合并或发布成功才为 1。请快速返回，禁止跨 C 边界抛异常。函数返回后不会再回调。
 
-### [ft_transfer_options](../include/file_transfer_multipart.h#L31)
+### [ft_scheduler_callback](../include/file_transfer_multipart.h#L211)
+
+```c
+typedef void (*ft_scheduler_callback)(ft_status status, void *data);
+```
+
+可能同步或在任意工作线程触发。快速返回，不抛异常。在工作线程执行获准的传输。
+
+- `status`（输入）　FT_OK 表示分配成功，FT_CONFLICT 表示已撤回。
+- `data`（输入）　注册时提供的上下文。
+
+### [ft_transfer_options](../include/file_transfer_multipart.h#L37)
 
 任务定位与单次调度参数。所有字符串在调用结束前应保持有效。
 
@@ -1072,10 +1404,11 @@ typedef void (*ft_progress_callback)(const ft_transfer_progress *progress, void 
 | `const char *scope;` | 账号和环境的稳定隔离标识，1 到 100 个 UTF-8 字节。 |
 | `const char *task_id;` | 作用域内唯一的任务标识，1 到 255 个 UTF-8 字节。 |
 | `uint64_t part_bytes;` | 上传片长 5 至 8 MiB，下载段长 256 KiB 至 8 MiB。最多 10000 片，恢复和清理沿用原值。 |
-| `uint32_t concurrency;` | 单个任务的数据请求并发上限，支持 1 或 2。 |
+| `uint32_t concurrency;` | 单个任务的数据请求并发上限，支持 1 至 4。 |
 | `uint32_t max_parts;` | 本次最多新传输的片数，1 到 10000。0 表示传完所有缺片。 |
+| `uint64_t scheduler_ticket;` | 普通调用设为 0，自动参与全局调度。托管任务填入已获准的实例编号。 |
 
-### [ft_transfer_progress](../include/file_transfer_multipart.h#L43)
+### [ft_transfer_progress](../include/file_transfer_multipart.h#L50)
 
 本次工作结束时的任务进度，已确认字节包含本次复用的分片。
 
@@ -1092,14 +1425,19 @@ typedef void (*ft_progress_callback)(const ft_transfer_progress *progress, void 
 | `char etag[256];` | 完成时返回带双引号的对象 ETag，未完成时为空。 |
 | `uint64_t transferred_bytes;` | 已确认 + 在途字节。上传为交给 HTTP 发送层，下载为已收到的正文。重试可回退，不用于恢复。 |
 
+**FT_MAX_CONCURRENT_FILES**　`8u`
+
+**FT_MAX_CONCURRENT_PARTS**　`4u`
+
+**FT_MAX_CONCURRENT_REQUESTS**　`32u`
+
 | 常量 | 数值 | 含义 |
 | --- | ---: | --- |
 | `FT_UNCERTAIN` | 12 | 远端合并结果无法确认。请先核实对象，禁止盲目重建或再次合并。 |
-| `FT_BUSY` | 13 | 同一任务已由另一个执行者持有。 |
 
 <a id="ft_s3_upload_fd"></a>
 
-### [ft_s3_upload_fd](../include/file_transfer_multipart.h#L67)
+### [ft_s3_upload_fd](../include/file_transfer_multipart.h#L74)
 
 ```c
 ft_status ft_s3_upload_fd(const ft_s3_target *target, int fd, const ft_transfer_options *options,
@@ -1123,7 +1461,7 @@ ft_status ft_s3_upload_fd(const ft_s3_target *target, int fd, const ft_transfer_
 
 <a id="ft_s3_upload_fd_observed"></a>
 
-### [ft_s3_upload_fd_observed](../include/file_transfer_multipart.h#L82)
+### [ft_s3_upload_fd_observed](../include/file_transfer_multipart.h#L89)
 
 ```c
 ft_status ft_s3_upload_fd_observed(const ft_s3_target *target, int fd, const ft_transfer_options *options,
@@ -1145,7 +1483,7 @@ ft_status ft_s3_upload_fd_observed(const ft_s3_target *target, int fd, const ft_
 
 <a id="ft_s3_verify_upload_fd"></a>
 
-### [ft_s3_verify_upload_fd](../include/file_transfer_multipart.h#L96)
+### [ft_s3_verify_upload_fd](../include/file_transfer_multipart.h#L103)
 
 ```c
 ft_status ft_s3_verify_upload_fd(const ft_s3_target *target, int fd, const ft_transfer_options *options,
@@ -1171,7 +1509,7 @@ ft_status ft_s3_verify_upload_fd(const ft_s3_target *target, int fd, const ft_tr
 
 <a id="ft_s3_download_file"></a>
 
-### [ft_s3_download_file](../include/file_transfer_multipart.h#L111)
+### [ft_s3_download_file](../include/file_transfer_multipart.h#L118)
 
 ```c
 ft_status ft_s3_download_file(const ft_s3_target *target, const char *destination,
@@ -1195,7 +1533,7 @@ ft_status ft_s3_download_file(const ft_s3_target *target, const char *destinatio
 
 <a id="ft_s3_download_file_observed"></a>
 
-### [ft_s3_download_file_observed](../include/file_transfer_multipart.h#L127)
+### [ft_s3_download_file_observed](../include/file_transfer_multipart.h#L134)
 
 ```c
 ft_status ft_s3_download_file_observed(const ft_s3_target *target, const char *destination,
@@ -1218,7 +1556,7 @@ ft_status ft_s3_download_file_observed(const ft_s3_target *target, const char *d
 
 <a id="ft_s3_cleanup_cancelled"></a>
 
-### [ft_s3_cleanup_cancelled](../include/file_transfer_multipart.h#L142)
+### [ft_s3_cleanup_cancelled](../include/file_transfer_multipart.h#L149)
 
 ```c
 ft_status ft_s3_cleanup_cancelled(const ft_s3_target *target, const ft_transfer_options *options);
@@ -1238,6 +1576,142 @@ ft_status ft_s3_cleanup_cancelled(const ft_s3_target *target, const ft_transfer_
 - `FT_BUSY`　仍有执行者，请等待原调用结束后重试。
 - `FT_CONFLICT`　任务未取消、正在发布或已完成。
 - `FT_CHANGED`　目标绑定或临时文件身份发生变化。
+
+<a id="ft_scheduler_configure"></a>
+
+### [ft_scheduler_configure](../include/file_transfer_multipart.h#L161)
+
+```c
+ft_status ft_scheduler_configure(uint32_t files, uint32_t parts, uint32_t requests);
+```
+
+配置同一进程内共享的分片传输预算，同时将两个方向的上限重置为 files。存在任务实例时返回 FT_BUSY。
+
+- `files`（输入）　同时运行的文件数上限，1 至 8，默认 2。
+- `parts`（输入）　单文件的请求数上限，1 至 4，默认 2。
+- `requests`（输入）　全部文件的请求名额上限，1 至 32，默认 2。
+
+<a id="ft_scheduler_configure_ex"></a>
+
+### [ft_scheduler_configure_ex](../include/file_transfer_multipart.h#L169)
+
+```c
+ft_status ft_scheduler_configure_ex(uint32_t files, uint32_t parts, uint32_t requests,
+                                    uint32_t uploads, uint32_t downloads);
+```
+
+空闲时设置总预算和分方向文件上限。上传和下载合计最多 8 个文件。
+
+- `files`（输入）　上传与下载同时执行的文件数上限，1 至 8。
+- `parts`（输入）　单文件的分片并发上限，1 至 4，仍受传输选项 concurrency 限制。
+- `requests`（输入）　所有文件共享的分片请求名额，1 至 32。
+- `uploads`（输入）　同时执行的上传文件数上限，1 至 8，受 files 限制。
+- `downloads`（输入）　同时执行的下载文件数上限，1 至 8，受 files 限制。
+
+**返回码**
+
+- `FT_INVALID`　参数越界，原设置不变。
+- `FT_BUSY`　存在持有、排队或运行中的任务，原设置不变。
+
+<a id="ft_scheduler_stats"></a>
+
+### [ft_scheduler_stats](../include/file_transfer_multipart.h#L182)
+
+```c
+void ft_scheduler_stats(uint32_t *running, uint32_t *waiting, uint32_t *reserved);
+```
+
+获取同一时刻的调度快照。输出指针可以为空。
+
+- `running`（输出）　已获准的文件数。
+- `waiting`（输出）　正在等待名额的文件数，不含已暂停任务。
+- `reserved`（输出）　已分配的请求名额数，并非实际 HTTP 连接数。
+
+<a id="ft_scheduler_claim"></a>
+
+### [ft_scheduler_claim](../include/file_transfer_multipart.h#L190)
+
+```c
+ft_status ft_scheduler_claim(const ft_transfer_options *options, uint32_t direction, const char *endpoint,
+                             const char *bucket, const char *object_key, const char *destination, uint64_t *ticket);
+```
+
+创建任务实例，独占任务标识和写入目标，直到释放。此操作不访问网络或磁盘。
+
+- `options`（输入）　提供目录、作用域、任务标识、请求并发及结构版本。应将结构体清零后初始化。
+- `direction`（输入）　FT_UPLOAD 或 FT_DOWNLOAD。
+- `endpoint`（输入）　上传端点，下载传空指针。
+- `bucket`（输入）　上传存储桶，下载传空指针。
+- `object_key`（输入）　上传目标原始键，下载传空指针。
+- `destination`（输入）　目录内的下载文件名，上传传空指针。
+- `ticket`（输出）　仅在本进程当前生命周期内有效的正整数。不可跨进程持久化。
+
+**返回码**
+
+- `FT_BUSY`　同一目录、作用域和任务标识的实例已存在。
+- `FT_CONFLICT`　同一远端对象或本地下载路径已被占用。
+
+<a id="ft_scheduler_enqueue"></a>
+
+### [ft_scheduler_enqueue](../include/file_transfer_multipart.h#L205)
+
+```c
+ft_status ft_scheduler_enqueue(uint64_t ticket);
+```
+
+申请名额，按入队顺序调度，某一方向已满时允许另一方向继续。成功后注册一次就绪通知。
+
+- `ticket`（输入）　已创建或上一轮已结束的实例。
+
+<a id="ft_scheduler_on_ready"></a>
+
+### [ft_scheduler_on_ready](../include/file_transfer_multipart.h#L218)
+
+```c
+ft_status ft_scheduler_on_ready(uint64_t ticket, ft_scheduler_callback callback, void *data);
+```
+
+每轮只注册一次。返回 FT_OK 时保证通知一次，失败时不触发通知。
+
+- `ticket`（输入）　已入队的实例。
+- `callback`（输入）　就绪或撤回通知。
+- `data`（输入）　在通知前保持有效的上下文。
+
+<a id="ft_scheduler_withdraw"></a>
+
+### [ft_scheduler_withdraw](../include/file_transfer_multipart.h#L226)
+
+```c
+ft_status ft_scheduler_withdraw(uint64_t ticket);
+```
+
+仅撤回尚未获准的任务。已获准时返回 FT_CONFLICT，需改用任务库控制执行意图。
+
+- `ticket`（输入）　待撤回的实例。成功后保留写入目标，可再次入队。
+
+<a id="ft_scheduler_finish"></a>
+
+### [ft_scheduler_finish](../include/file_transfer_multipart.h#L232)
+
+```c
+ft_status ft_scheduler_finish(uint64_t ticket);
+```
+
+本轮结束后归还名额，保留任务与写入目标。正在执行时返回 FT_BUSY。
+
+- `ticket`（输入）　对应本轮的实例。
+
+<a id="ft_scheduler_release"></a>
+
+### [ft_scheduler_release](../include/file_transfer_multipart.h#L238)
+
+```c
+ft_status ft_scheduler_release(uint64_t ticket);
+```
+
+关闭实例并归还名额和写入目标。正在执行时返回 FT_BUSY，应等待其退出。
+
+- `ticket`（输入）　待关闭的实例。
 
 <a id="c-s3"></a>
 

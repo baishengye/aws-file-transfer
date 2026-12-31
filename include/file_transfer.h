@@ -54,7 +54,8 @@ enum {
     FT_CONFLICT = 3,      /**< 任务标识重复，或操作与当前任务、代次或回执冲突。 */
     FT_STORAGE_ERROR = 4, /**< 目录检查、数据库打开、迁移或读写失败。 */
     FT_OUT_OF_MEMORY = 5, /**< 分配内存失败。 */
-    FT_INTERNAL = 6       /**< 未归类的内部错误。 */
+    FT_INTERNAL = 6,      /**< 未归类的内部错误。 */
+    FT_BUSY = 13          /**< 任务已被持有或调度器正在使用。 */
 };
 
 /** @brief 任务的执行意图，与处理阶段分别存储。 */
@@ -407,6 +408,45 @@ FT_PUBLIC ft_status ft_store_pending(ft_store *store, const char *const **tasks,
  * @note 进程可能在业务处理完成后、确认前退出。宿主应按任务标识幂等处理结果。
  */
 FT_PUBLIC ft_status ft_store_acknowledge(ft_store *store, const char *task);
+
+/** @brief 等待及运行中的托管任务。仅保存恢复所需的标识、方向和暂停意图。 */
+typedef struct {
+    const char *task_id; /**< 非敏感任务标识。 */
+    uint32_t direction;  /**< FT_UPLOAD 或 FT_DOWNLOAD。 */
+    uint32_t paused;     /**< 1 表示宿主明确暂停。重启后需显式恢复。 */
+} ft_queue_record;
+
+/**
+ * @brief 按登记顺序读取本作用域的待办任务。由宿主重新提供文件位置及授权。
+ * @param[in] store 任务库句柄。
+ * @param[out] records 句柄持有的借用数组。为空时返回空指针。
+ * @param[out] count 记录数。
+ */
+FT_PUBLIC ft_status ft_store_queue_list(ft_store *store, const ft_queue_record **records, uint32_t *count);
+
+/**
+ * @brief 在入队前登记待办任务。重复登记返回 FT_BUSY，不修改已有记录。
+ * @param[in] store 任务库句柄。
+ * @param[in] task_id 任务标识，最长 255 字节。
+ * @param[in] direction FT_UPLOAD 或 FT_DOWNLOAD。
+ * @param[in] paused 0 或 1。
+ */
+FT_PUBLIC ft_status ft_store_queue_add(ft_store *store, const char *task_id, uint32_t direction, uint32_t paused);
+
+/**
+ * @brief 更新待办的暂停标记。记录缺失返回 FT_NOT_FOUND。执行中任务还需变更任务库意图。
+ * @param[in] store 任务库句柄。
+ * @param[in] task_id 任务标识。
+ * @param[in] paused 1 为暂停，0 为允许重新排队。
+ */
+FT_PUBLIC ft_status ft_store_queue_pause(ft_store *store, const char *task_id, uint32_t paused);
+
+/**
+ * @brief 幂等删除待办，不改动分片断点及待确认结果。
+ * @param[in] store 任务库句柄。
+ * @param[in] task_id 任务标识。
+ */
+FT_PUBLIC ft_status ft_store_queue_remove(ft_store *store, const char *task_id);
 
 #ifdef __cplusplus
 }

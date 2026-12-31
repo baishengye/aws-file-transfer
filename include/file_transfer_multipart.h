@@ -22,10 +22,16 @@
 extern "C" {
 #endif
 
+/** @brief 同一进程所有分片上传、分段下载合计最多同时处理的文件数。 */
+#define FT_MAX_CONCURRENT_FILES 8u
+/** @brief 每个文件最多并发传输的分片数。 */
+#define FT_MAX_CONCURRENT_PARTS 4u
+/** @brief 全部文件可共享的分片名额上限。 */
+#define FT_MAX_CONCURRENT_REQUESTS 32u
+
 /** @brief 分片传输专用状态码。 */
 enum {
-    FT_UNCERTAIN = 12, /**< 远端合并结果无法确认。请先核实对象，禁止盲目重建或再次合并。 */
-    FT_BUSY = 13       /**< 同一任务已由另一个执行者持有。 */
+    FT_UNCERTAIN = 12  /**< 远端合并结果无法确认。请先核实对象，禁止盲目重建或再次合并。 */
 };
 
 /** @brief 任务定位与单次调度参数。所有字符串在调用结束前应保持有效。 */
@@ -36,8 +42,9 @@ typedef struct {
     const char *scope;      /**< 账号和环境的稳定隔离标识，1 到 100 个 UTF-8 字节。 */
     const char *task_id;    /**< 作用域内唯一的任务标识，1 到 255 个 UTF-8 字节。 */
     uint64_t part_bytes;    /**< 上传片长 5 至 8 MiB，下载段长 256 KiB 至 8 MiB。最多 10000 片，恢复和清理沿用原值。 */
-    uint32_t concurrency;   /**< 单个任务的数据请求并发上限，支持 1 或 2。 */
+    uint32_t concurrency;   /**< 单个任务的数据请求并发上限，支持 1 至 4。 */
     uint32_t max_parts;     /**< 本次最多新传输的片数，1 到 10000。0 表示传完所有缺片。 */
+    uint64_t scheduler_ticket; /**< 普通调用设为 0，自动参与全局调度。托管任务填入已获准的实例编号。 */
 } ft_transfer_options;
 
 /** @brief 本次工作结束时的任务进度，已确认字节包含本次复用的分片。 */
@@ -150,6 +157,90 @@ FT_PUBLIC ft_status ft_s3_download_file_observed(const ft_s3_target *target, con
  * @retval FT_CHANGED 目标绑定或临时文件身份发生变化。
  */
 FT_PUBLIC ft_status ft_s3_cleanup_cancelled(const ft_s3_target *target, const ft_transfer_options *options);
+
+/**
+ * @brief 配置同一进程内共享的分片传输预算，同时将两个方向的上限重置为 files。存在任务实例时返回 FT_BUSY。
+ * @param[in] files 同时运行的文件数上限，1 至 8，默认 2。
+ * @param[in] parts 单文件的请求数上限，1 至 4，默认 2。
+ * @param[in] requests 全部文件的请求名额上限，1 至 32，默认 2。
+ */
+FT_PUBLIC ft_status ft_scheduler_configure(uint32_t files, uint32_t parts, uint32_t requests);
+
+/**
+ * @brief 空闲时设置总预算和分方向文件上限。上传和下载合计最多 8 个文件。
+ * @param[in] files 上传与下载同时执行的文件数上限，1 至 8。
+ * @param[in] parts 单文件的分片并发上限，1 至 4，仍受传输选项 concurrency 限制。
+ * @param[in] requests 所有文件共享的分片请求名额，1 至 32。
+ * @param[in] uploads 同时执行的上传文件数上限，1 至 8，受 files 限制。
+ * @param[in] downloads 同时执行的下载文件数上限，1 至 8，受 files 限制。
+ * @retval FT_INVALID 参数越界，原设置不变。
+ * @retval FT_BUSY 存在持有、排队或运行中的任务，原设置不变。
+ */
+FT_PUBLIC ft_status ft_scheduler_configure_ex(uint32_t files, uint32_t parts, uint32_t requests,
+                                              uint32_t uploads, uint32_t downloads);
+
+/**
+ * @brief 获取同一时刻的调度快照。输出指针可以为空。
+ * @param[out] running 已获准的文件数。
+ * @param[out] waiting 正在等待名额的文件数，不含已暂停任务。
+ * @param[out] reserved 已分配的请求名额数，并非实际 HTTP 连接数。
+ */
+FT_PUBLIC void ft_scheduler_stats(uint32_t *running, uint32_t *waiting, uint32_t *reserved);
+
+/**
+ * @brief 创建任务实例，独占任务标识和写入目标，直到释放。此操作不访问网络或磁盘。
+ * @param[in] options 提供目录、作用域、任务标识、请求并发及结构版本。应将结构体清零后初始化。
+ * @param[in] direction FT_UPLOAD 或 FT_DOWNLOAD。
+ * @param[in] endpoint 上传端点，下载传空指针。
+ * @param[in] bucket 上传存储桶，下载传空指针。
+ * @param[in] object_key 上传目标原始键，下载传空指针。
+ * @param[in] destination 目录内的下载文件名，上传传空指针。
+ * @param[out] ticket 仅在本进程当前生命周期内有效的正整数。不可跨进程持久化。
+ * @retval FT_BUSY 同一目录、作用域和任务标识的实例已存在。
+ * @retval FT_CONFLICT 同一远端对象或本地下载路径已被占用。
+ */
+FT_PUBLIC ft_status ft_scheduler_claim(const ft_transfer_options *options, uint32_t direction, const char *endpoint,
+                                       const char *bucket, const char *object_key, const char *destination, uint64_t *ticket);
+
+/**
+ * @brief 申请名额，按入队顺序调度，某一方向已满时允许另一方向继续。成功后注册一次就绪通知。
+ * @param[in] ticket 已创建或上一轮已结束的实例。
+ */
+FT_PUBLIC ft_status ft_scheduler_enqueue(uint64_t ticket);
+
+/**
+ * @brief 可能同步或在任意工作线程触发。快速返回，不抛异常。在工作线程执行获准的传输。
+ * @param[in] status FT_OK 表示分配成功，FT_CONFLICT 表示已撤回。
+ * @param[in] data 注册时提供的上下文。
+ */
+typedef void (*ft_scheduler_callback)(ft_status status, void *data);
+
+/**
+ * @brief 每轮只注册一次。返回 FT_OK 时保证通知一次，失败时不触发通知。
+ * @param[in] ticket 已入队的实例。
+ * @param[in] callback 就绪或撤回通知。
+ * @param[in] data 在通知前保持有效的上下文。
+ */
+FT_PUBLIC ft_status ft_scheduler_on_ready(uint64_t ticket, ft_scheduler_callback callback, void *data);
+
+/**
+ * @brief 仅撤回尚未获准的任务。已获准时返回 FT_CONFLICT，需改用任务库控制执行意图。
+ * @param[in] ticket 待撤回的实例。成功后保留写入目标，可再次入队。
+ */
+FT_PUBLIC ft_status ft_scheduler_withdraw(uint64_t ticket);
+
+/**
+ * @brief 本轮结束后归还名额，保留任务与写入目标。正在执行时返回 FT_BUSY。
+ * @param[in] ticket 对应本轮的实例。
+ */
+FT_PUBLIC ft_status ft_scheduler_finish(uint64_t ticket);
+
+/**
+ * @brief 关闭实例并归还名额和写入目标。正在执行时返回 FT_BUSY，应等待其退出。
+ * @param[in] ticket 待关闭的实例。
+ */
+FT_PUBLIC ft_status ft_scheduler_release(uint64_t ticket);
+
 #ifdef __cplusplus
 }
 #endif

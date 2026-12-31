@@ -93,6 +93,39 @@ public final class TransferStore {
         return list(directory, scope, true);
     }
 
+    /** 一条待办。可在任务首次执行前存在，不含文件地址、远端对象或临时授权。 */
+    public static final class QueueRecord {
+        public final String taskId;
+        public final int direction;
+        public final boolean paused;
+
+        private QueueRecord(byte[] id, int direction, boolean paused) {
+            this.taskId = decode(id);
+            this.direction = direction;
+            this.paused = paused;
+        }
+    }
+
+    /** 按登记顺序查询等待、执行中及暂停的待办任务。 */
+    public static QueueRecord[] queueList(String directory, String scope) {
+        return nativeQueueList(encode(directory, 4095), encode(scope, 100));
+    }
+
+    /** 先登记再排队。重复的 taskId 返回 FT_BUSY。 */
+    public static void queueAdd(String directory, String scope, String taskId, int direction, boolean paused) {
+        nativeQueueChange(encode(directory, 4095), encode(scope, 100), encode(taskId, 255), 0, direction, paused);
+    }
+
+    /** 只更新待办日志。已启动的传输还需通过 pause 和 resume 更新分片任务的执行意图。 */
+    public static void queuePause(String directory, String scope, String taskId, boolean paused) {
+        nativeQueueChange(encode(directory, 4095), encode(scope, 100), encode(taskId, 255), 1, 0, paused);
+    }
+
+    /** 幂等移除待办，不删除断点也不确认成功结果。 */
+    public static void queueRemove(String directory, String scope, String taskId) {
+        nativeQueueChange(encode(directory, 4095), encode(scope, 100), encode(taskId, 255), 2, 0, false);
+    }
+
     private static void change(String directory, String scope, String taskId, int operation) {
         nativeChange(encode(directory, 4095), encode(scope, 100), encode(taskId, 255), operation);
     }
@@ -129,6 +162,9 @@ public final class TransferStore {
         }
     }
 
+    private static native QueueRecord[] nativeQueueList(byte[] directory, byte[] scope);
+    private static native void nativeQueueChange(byte[] directory, byte[] scope, byte[] taskId, int action,
+                                                 int direction, boolean paused);
     private static native byte[] nativeGet(byte[] directory, byte[] scope, byte[] taskId, long[] fields);
     private static native void nativeChange(byte[] directory, byte[] scope, byte[] taskId, int operation);
     private static native byte[][] nativeList(byte[] directory, byte[] scope, boolean pending);

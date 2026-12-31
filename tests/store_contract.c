@@ -529,7 +529,34 @@ int main(int argc, char **argv) {
     }
     EXPECT(ft_store_open(path, "a", &db), FT_OK);
     CHECK(db != NULL);
-    if (!strcmp(action, "boundaries")) boundaries(db, path);
+    if (!strcmp(action, "queue-save")) {
+        EXPECT(ft_store_queue_add(db, "z-等待", FT_UPLOAD, 0), FT_OK);
+        EXPECT(ft_store_queue_add(db, "a-暂停", FT_DOWNLOAD, 0), FT_OK);
+        EXPECT(ft_store_queue_pause(db, "a-暂停", 1), FT_OK);
+        EXPECT(ft_store_queue_add(db, "a-暂停", FT_UPLOAD, 0), FT_BUSY);
+        EXPECT(ft_store_queue_add(db, "bad", 2, 0), FT_INVALID);
+        EXPECT(ft_store_queue_add(db, "", FT_UPLOAD, 0), FT_INVALID);
+        EXPECT(ft_store_queue_pause(db, "missing", 0), FT_NOT_FOUND);
+        EXPECT(ft_store_queue_pause(db, "z-等待", 2), FT_INVALID);
+    } else if (!strcmp(action, "queue-reopen")) {
+        const ft_queue_record *entries = NULL;
+        uint32_t count = 0;
+        EXPECT(ft_store_queue_list(db, &entries, &count), FT_OK);
+        CHECK(count == 2 && entries && !strcmp(entries[0].task_id, "z-等待"));
+        CHECK(entries[0].direction == FT_UPLOAD && !entries[0].paused);
+        CHECK(!strcmp(entries[1].task_id, "a-暂停") && entries[1].direction == FT_DOWNLOAD && entries[1].paused);
+        EXPECT(ft_store_queue_remove(db, "z-等待"), FT_OK);
+        EXPECT(ft_store_queue_remove(db, "z-等待"), FT_OK);
+        EXPECT(ft_store_queue_pause(db, "a-暂停", 0), FT_OK);
+    } else if (!strcmp(action, "queue-clear")) {
+        const ft_queue_record *entries = NULL;
+        uint32_t count = 0;
+        EXPECT(ft_store_queue_list(db, &entries, &count), FT_OK);
+        CHECK(count == 1 && entries && !entries[0].paused && !strcmp(entries[0].task_id, "a-暂停"));
+        EXPECT(ft_store_queue_remove(db, "a-暂停"), FT_OK);
+        EXPECT(ft_store_queue_list(db, &entries, &count), FT_OK);
+        CHECK(!count && !entries);
+    } else if (!strcmp(action, "boundaries")) boundaries(db, path);
     else if (!strcmp(action, "mixed")) mixed_tasks(db);
     else if (!strcmp(action, "list-mixed")) list_mixed_tasks(db, path);
     else if (!strcmp(action, "cancel-download")) EXPECT(ft_store_change(db, TASK, 1, FT_CANCEL), FT_OK);

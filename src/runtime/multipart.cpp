@@ -146,8 +146,9 @@ struct Job {
             const size_t batch = std::min<size_t>(options.concurrency, count - i);
             // 每个请求独占一个计数槽，生命周期覆盖 future 的析构和 CRT shutdown。
             // 只有用户订阅实时进度才把首片移到后台。调度线程负责采样、入库及所有宿主回调。
-            std::atomic<uint32_t> running[2]{{0}, {0}};
-            std::future<string> pending[2];
+            std::atomic<uint32_t> running[FT_MAX_CONCURRENT_PARTS];
+            for (auto& bytes : running) bytes.store(0, std::memory_order_relaxed);
+            std::future<string> pending[FT_MAX_CONCURRENT_PARTS];
             for (size_t k = 0; k < batch; ++k) {
                 const auto mode = live || k ? std::launch::async : std::launch::deferred;
                 pending[k] = std::async(mode, fetch, missing[i + k], live ? &running[k] : nullptr);

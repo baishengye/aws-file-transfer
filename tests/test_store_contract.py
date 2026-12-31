@@ -82,6 +82,18 @@ class StoreContractTests(unittest.TestCase):
             with db:
                 return db.execute(query).fetchall()
 
+    def test_durable_waiting_order_pause_and_removal(self):
+        self.invoke("queue-save")
+        self.assertEqual([r[1] for r in self.sql("PRAGMA table_info(transfer_queue)")],
+                         ["seq", "task_id", "direction", "paused"])
+        self.assertEqual(self.sql("SELECT * FROM transfer_tasks"), [])
+        self.invoke("queue-reopen", "queue-clear")
+
+    def test_legacy_checkpoints_survive_waiting_journal(self):
+        self.seed_legacy_store()
+        self.invoke("queue-save", "migrated", "queue-reopen", "queue-clear")
+        self.assertEqual(self.sql("SELECT count(*) FROM transfer_tasks"), [(2,)])
+
     def seed_legacy_store(self):
         # v1 样本沿用作用域 a 对应的十六进制目录。
         account = self.directory / "ft-61"

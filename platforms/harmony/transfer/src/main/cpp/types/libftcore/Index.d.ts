@@ -73,3 +73,19 @@ export const unfinished: (directory: string, scope: string) => Promise<string[]>
  * @returns Promise 在确认后完成，任务不存在或尚未成功时以 FT_CONFLICT 拒绝。
  */
 export const acknowledge: (directory: string, scope: string, taskId: string) => Promise<void>;
+
+/** 等待日志中的任务，按首次入队顺序列出。不会保存临时授权、URI 或文件描述符。 */
+export interface QueueRecord {
+  /** 任务所属 scope 内的稳定标识。 */
+  readonly taskId: string;
+  /** 文件传输方向。 */
+  readonly direction: 'upload' | 'download';
+  /** 恢复时是否应保持暂停。 */
+  readonly paused: boolean;
+}
+
+export const queueList: (directory: string, scope: string) => Promise<QueueRecord[]>;
+export const queueAdd: (directory: string, scope: string, taskId: string, direction: string,
+  paused: boolean) => Promise<void>;
+export const queuePause: (directory: string, scope: string, taskId: string, paused: boolean) => Promise<void>;
+export const queueRemove: (directory: string, scope: string, taskId: string) => Promise<void>;

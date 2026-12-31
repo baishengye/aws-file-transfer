@@ -12,6 +12,8 @@ struct ft_store {
     std::string lastTag;
     std::vector<std::string> ids;
     std::vector<const char*> views;
+    std::vector<ft::QueueEntry> queued;
+    std::vector<ft_queue_record> records;
 
     ft_store(const char* path, const char* scope) : db(path, scope) {}
 };
@@ -71,6 +73,44 @@ ft_status ft_store_open(const char* path, const char* scope, ft_store** out) {
 }
 
 void ft_store_close(ft_store* store) { delete store; }
+
+ft_status ft_store_queue_list(ft_store* store, const ft_queue_record** records, uint32_t* count) {
+    if (!store || !records || !count) return FT_INVALID;
+    *records = nullptr;
+    *count = 0;
+    return guard([&] {
+        store->queued = store->db.queue();
+        if (store->queued.size() > UINT32_MAX) return FT_INTERNAL;
+        store->records.clear();
+        store->records.reserve(store->queued.size());
+        for (const auto& row : store->queued)
+            store->records.push_back({row.id.c_str(), uint32_t(row.direction), uint32_t(row.paused)});
+        *count = static_cast<uint32_t>(store->records.size());
+        if (*count) *records = store->records.data();
+        return FT_OK;
+    });
+}
+
+ft_status ft_store_queue_add(ft_store* store, const char* task, uint32_t direction, uint32_t paused) {
+    if (!store || !task || direction > FT_DOWNLOAD || paused > 1) return FT_INVALID;
+    return guard([&] {
+        const ft::QueueEntry row{task, static_cast<ft::Direction>(direction), paused != 0};
+        return store->db.enqueue(row) ? FT_OK : FT_BUSY;
+    });
+}
+
+ft_status ft_store_queue_pause(ft_store* store, const char* task, uint32_t paused) {
+    if (!store || !task || paused > 1) return FT_INVALID;
+    return guard([&] { return store->db.pauseQueued(task, paused != 0) ? FT_OK : FT_NOT_FOUND; });
+}
+
+ft_status ft_store_queue_remove(ft_store* store, const char* task) {
+    if (!store || !task) return FT_INVALID;
+    return guard([&] {
+        store->db.removeQueued(task);
+        return FT_OK;
+    });
+}
 
 ft_status ft_store_create_upload(ft_store* store, const char* task, const char* resource,
                                  uint64_t bytes, uint64_t partBytes) {

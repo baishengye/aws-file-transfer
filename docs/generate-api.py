@@ -67,7 +67,7 @@ def arkts():
         yield heading(name, path, source, cls.start())
         yield render(comment)
         # 公开方法既有静态入口也有实例入口。续签回调拥有独立的一对括号。
-        pattern = BLOCK + r"((?:static |async )?)(\w+)\(((?:[^()]|\([^()]*\))*)\): (Promise<[^>]+>|\(\) => void)"
+        pattern = BLOCK + r"((?:static |async )?)(\w+)\(((?:[^()]|\([^()]*\))*)\): (Promise<[^>]+>|\(\) => void|number|boolean|void|TransferStats|ManagedTask|TransferTicket)"
         for method in re.finditer(pattern, body, re.S):
             text, qualifier, method_name, args, result = method.groups()
             count += 1
@@ -88,7 +88,7 @@ def arkts():
             if base:
                 yield f"继承 `{base}` 的全部字段，并增加下列属性。"
             rows = ["| 属性 | 类型 | 说明 |", "| --- | --- | --- |"]
-            for field in re.finditer(BLOCK + r"readonly (\w+): ([^;]+);", body, re.S):
+            for field in re.finditer(BLOCK + r"readonly (\w+\??): ([^;]+);", body, re.S):
                 text, key, kind = field.groups()
                 kind = kind.replace("|", r"\|")
                 rows.append(f"| `{key}` | `{kind}` | {render(text)} |")
@@ -128,7 +128,7 @@ def c_api(path):
         yield heading(name, path, source, decl.start())
         yield render(comment)
         yield struct_fields(code.split("{", 1)[1].rsplit("}", 1)[0])
-    for name, value in re.findall(r"^#define (FT_ABI_VERSION|FT_SMALL_OBJECT_MAX) (.+)", source, re.M):
+    for name, value in re.findall(r"^#define (FT_ABI_VERSION|FT_SMALL_OBJECT_MAX|FT_MAX_CONCURRENT_(?:FILES|PARTS|REQUESTS)) (.+)", source, re.M):
         yield f"**{name}**　`{value}`"
     rows = re.findall(r"^\s+(FT_\w+) = (\d+),?\s*/\*\*< (.+?) \*/", source, re.M)
     if rows:

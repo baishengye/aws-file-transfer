@@ -39,9 +39,68 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+// 模拟一次性就绪通知，验证旧客户端和队列交给同一原生调度器，不在 ArkTS 另设等待队列。
+function scheduler() {
+  const tickets = new Map();
+  let sequence = 0, reserved = 0;
+  let files = 2, parts = 2, requests = 2;
+  const caps = { upload: 2, download: 2 };
+  const active = { upload: 0, download: 0 };
+  function dispatch() {
+    for (const item of tickets.values()) {
+      if (item.running || !item.signal) continue;
+      if (active.upload + active.download >= files) return;
+      if (active[item.direction] >= caps[item.direction]) continue;
+      if (reserved + item.slots > requests) return;
+      active[item.direction]++;
+      reserved += item.slots;
+      item.running = true;
+      item.signal.resolve();
+    }
+  }
+  return {
+    configure(f, p, r, u, d) {
+      if (tickets.size) throw Error('FT_BUSY');
+      files = f; parts = p; requests = r;
+      caps.upload = u; caps.download = d;
+    },
+    claim({ directory, scope, taskId, concurrency }, direction, ...fields) {
+      const id = JSON.stringify([directory, scope, taskId]);
+      const output = JSON.stringify([direction, direction === 'download' ? directory : '', ...fields]);
+      if ([...tickets.values()].some(item => item.id === id)) throw Error('FT_BUSY');
+      if ([...tickets.values()].some(item => item.output === output)) throw Error('FT_CONFLICT');
+      tickets.set(++sequence, { id, output, direction, slots: Math.min(concurrency, parts, requests) });
+      return sequence;
+    },
+    enqueue(ticket) {
+      tickets.get(ticket).signal = deferred();
+      dispatch();
+    },
+    ready(ticket) { return tickets.get(ticket).signal.promise; },
+    withdraw(ticket) {
+      const item = tickets.get(ticket);
+      if (item.running || !item.signal) return false;
+      item.signal.reject(Error('FT_CONFLICT'));
+      item.signal = undefined;
+      dispatch();
+      return true;
+    },
+    release(ticket) {
+      const item = tickets.get(ticket);
+      if (item.running) { reserved -= item.slots; active[item.direction]--; }
+      tickets.delete(ticket);
+      dispatch();
+    },
+    stats() {
+      const running = [...tickets.values()].filter(item => item.running).length;
+      return { running, waiting: tickets.size - running, reservedRequests: reserved };
+    },
+  };
+}
+
 function fixture(execute, store = {}, clock = () => 0) {
   const calls = [];
-  const s3 = {};
+  const s3 = scheduler();
   for (const operation of ['upload', 'download', 'put', 'get']) {
     s3[operation] = async (current, operand, saved, _ca, onProgress) => {
       calls.push({ operation, current, operand, saved });
@@ -60,7 +119,8 @@ function fixture(execute, store = {}, clock = () => 0) {
     assert.ok(modules.has(name), '发现未模拟的依赖');
     return { default: modules.get(name) };
   }, () => true);
-  return { client: new api.TransferClient(), queue: new api.TransferQueue(), small: api.SmallObjectTransfer, calls };
+  return { client: new api.TransferClient(), queue: new api.TransferQueue(), small: api.SmallObjectTransfer,
+    calls, api, s3 };
 }
 
 test('整文件上传下载按实际确认通知开始和完成，空对象成功，异常不误报', async () => {
@@ -133,19 +193,20 @@ test('回调内退订或关闭立即生效，在途任务仍可排空', async ()
 test('仅接收完整任务，按任务标识去重并限制并发总量', async () => {
   const gate = deferred();
   const { client, calls } = fixture(() => gate.promise);
-  for (const patch of [{ maxParts: 1 }, { maxParts: -1 }, { concurrency: 0 }, { concurrency: 1.5 }, { concurrency: 3 }]) {
+  for (const patch of [{ maxParts: 1 }, { maxParts: -1 }, { concurrency: 0 }, { concurrency: 1.5 }, { concurrency: 5 }]) {
     await rejects(client.upload(target, 1, { ...options, ...patch }, renew), 'FT_INVALID');
   }
   const first = client.upload(target, 1, options, renew);
   await rejects(client.download(target, 'file', { ...options }, renew), 'FT_BUSY');
-  await rejects(client.upload(target, 2, { ...other, concurrency: 2 }, renew), 'FT_BUSY');
+  await rejects(client.upload(target, 2, { ...other, concurrency: 2 }, renew), 'FT_CONFLICT');
   const second = client.download(target, 'file', other, renew);
-  await rejects(client.upload(target, 3, { ...options, taskId: 'three' }, renew), 'FT_BUSY');
+  const waiting = client.upload({ ...target, objectKey: 'three' }, 3, { ...options, taskId: 'three' }, renew);
+  await nextTurn();
   assert.equal(calls.length, 2);
   gate.resolve(result);
-  assert.deepEqual(await Promise.all([first, second]), [result, result]);
-  assert.equal(await client.upload(target, 1, { ...options, concurrency: 2 }, renew), result);
-  assert.equal(calls.length, 3);
+  assert.deepEqual(await Promise.all([first, second, waiting]), [result, result, result]);
+  assert.equal(await client.upload(target, 1, { ...options, concurrency: 4 }, renew), result);
+  assert.equal(calls.length, 4);
 });
 
 test('续签期间保留名额，重试只使用调用时的参数快照和新凭证', async () => {
@@ -161,7 +222,7 @@ test('续签期间保留名额，重试只使用调用时的参数快照和新�
   gate.resolve(fresh);
   assert.equal(await pending, result);
   assert.deepEqual(calls, [target, fresh].map(current => ({
-    operation: 'download', current, operand: 'file.bin', saved: options,
+    operation: 'download', current, operand: 'file.bin', saved: { ...options, ticket: 1 },
   })));
 });
 
@@ -249,7 +310,7 @@ test('关闭等待已经开始的重试，原上传描述符保持不变', async
   const request = client.upload(target, 15, { ...options, concurrency: 2 }, renew);
   await nextTurn();
   assert.deepEqual(calls.map(call => call.operand), [15, 15]);
-  await rejects(client.upload(target, 16, other, renew), 'FT_BUSY');
+  await rejects(client.upload(target, 16, other, renew), 'FT_CONFLICT');
   let closed = false;
   const closing = client.close().then(() => { closed = true; });
   await nextTurn();
@@ -269,7 +330,7 @@ test('队首占两个名额时后续单片任务不能插队，等待和运行�
   const current = { ...target };
   const saved = { ...pair };
   const second = queue.download(current, 'second.bin', saved, renew);
-  const last = queue.upload(target, 3, third, renew);
+  const last = queue.upload({ ...target, objectKey: 'third' }, 3, third, renew);
   Object.assign(current, { sessionToken: 'changed', objectKey: 'changed' });
   Object.assign(saved, { taskId: 'changed', concurrency: 1 });
   await rejects(queue.download(target, 'first.bin', options, renew), 'FT_BUSY');
@@ -278,7 +339,7 @@ test('队首占两个名额时后续单片任务不能插队，等待和运行�
   gates[0].resolve(result);
   await first;
   assert.deepEqual(calls.map(call => call.saved.taskId), ['one', 'two']);
-  assert.deepEqual(calls[1].saved, pair);
+  assert.deepEqual(calls[1].saved, { ...pair, ticket: 2 });
   assert.deepEqual(calls[1].current, target);
   gates[1].reject(new Error('FT_CHANGED'));
   await rejects(second, 'FT_CHANGED');
@@ -294,7 +355,7 @@ test('撤回队首后立即补位，同一任务 ID 可在其他 scope 和目录
   const first = queue.upload(target, 1, options, renew);
   const both = queue.download(target, 'second.bin', pair, renew);
   const last = queue.download(target, 'third.bin', { ...options, scope: 'b' }, renew);
-  const another = queue.upload(target, 4, { ...options, directory: '/other' }, renew);
+  const another = queue.upload({ ...target, objectKey: 'other' }, 4, { ...options, directory: '/other' }, renew);
   assert.equal(await queue.cancelQueued('/sandbox', 'a', 'one'), false);
   assert.equal(await queue.cancelQueued('/sandbox', 'b', 'two'), false);
   assert.equal(await queue.cancelQueued('/elsewhere', 'a', 'two'), false);
@@ -324,7 +385,7 @@ test('队列关闭立即拒绝等待项，停止后续续签和回调，等待�
     ++refresh;
     return fresh;
   }, () => { ++events; });
-  const waits = [options, third].map((config, index) => queue.upload(target, index, config, renew));
+  const waits = [options, third].map((config, index) => queue.upload({ ...target, objectKey: config.taskId }, index, config, renew));
   const done = queue.close();
   let closed = false;
   done.then(() => { closed = true; });
@@ -363,7 +424,7 @@ test('队列续签仍占名额，回调中关闭队列不会再调度后续任�
 
 test('队列拒绝不合规的参数与宿主属性异常，读取参数时关闭不会留下悬空项', async () => {
   const { queue, calls } = fixture(() => result);
-  for (const patch of [{ maxParts: 1 }, { maxParts: -1 }, { concurrency: 0 }, { concurrency: 1.5 }, { concurrency: 3 }]) {
+  for (const patch of [{ maxParts: 1 }, { maxParts: -1 }, { concurrency: 0 }, { concurrency: 1.5 }, { concurrency: 5 }]) {
     await rejects(queue.upload(target, 1, { ...options, ...patch }, renew), 'FT_INVALID');
   }
   await rejects(queue.download(target, 'sample.bin', options, null), 'FT_INVALID');
@@ -490,7 +551,7 @@ test('重启查询只列出本账号可安全重试的任务，跳过暂停、�
   const gate = deferred();
   const { queue, calls } = fixture(() => gate.promise, store);
   const first = queue.upload(target, 1, pair, renew);
-  const waiting = queue.upload(target, 2, options, renew);
+  const waiting = queue.upload({ ...target, objectKey: 'other' }, 2, options, renew);
   const candidates = await queue.recoverable('/sandbox', 'a');
   assert.deepEqual(candidates.map(row => row.taskId), ['download', 'publish', 'upload']);
   assert.ok(!requests.includes('one') && !requests.includes('two'));
@@ -532,3 +593,200 @@ test('扫描期间补入的任务不重复返回，关闭队列会等待当前�
   await closing;
   assert.deepEqual([finished, count], [true, 3]);
 });
+
+// 等待、撤回与进度信号均由测试显式控制。预算算法由共享 C++ 测试覆盖。
+function managedFixture(execute) {
+  const journal = new Map(), tasks = new Map(), tickets = new Map(), controls = [];
+  let next = 0;
+  const store = {
+    async queueList() { return [...journal.values()] },
+    async queueAdd(_dir, _scope, taskId, direction, paused) {
+      if (journal.has(taskId)) throw Error('FT_BUSY')
+      journal.set(taskId, { taskId, direction, paused })
+    },
+    async queuePause(_dir, _scope, id, paused) { journal.get(id).paused = paused },
+    async queueRemove(_dir, _scope, id) { journal.delete(id) },
+    async get(_dir, _scope, id) {
+      if (!tasks.has(id)) throw Error('FT_NOT_FOUND')
+      return tasks.get(id)
+    }
+  }
+  for (const name of ['pause', 'resume', 'cancel']) {
+    store[name] = async (_dir, _scope, id) => {
+      if (!tasks.has(id)) throw Error('FT_NOT_FOUND')
+      controls.push(name)
+      tasks.get(id).intent = name === 'resume' ? 'run' : name
+    }
+  }
+  const { api, s3, calls } = fixture(execute, store);
+  Object.assign(s3, {
+    claim(config, direction, ...target) {
+      if ([...tickets.values()].some(t => t.config.taskId === config.taskId)) throw Error('FT_BUSY')
+      tickets.set(++next, { config, direction, target })
+      return next
+    },
+    enqueue(ticket) { tickets.get(ticket).pending = deferred() },
+    ready(ticket) { return tickets.get(ticket).pending.promise },
+    finish(ticket) { tickets.get(ticket).pending = undefined; tickets.get(ticket).running = false },
+    withdraw(ticket) {
+      const t = tickets.get(ticket)
+      if (!t.pending || t.running) return false
+      t.pending.reject(Error('FT_CONFLICT'))
+      return true
+    },
+    release(ticket) { assert.equal(tickets.delete(ticket), true) },
+    async cleanup() { controls.push('cleanup') },
+  })
+  function admit(ticket) {
+    const t = tickets.get(ticket)
+    t.running = true
+    t.pending.resolve()
+  }
+  return { manager: api.TransferManager, journal, tasks, tickets, controls, calls, admit }
+}
+
+test('托管上传等待时暂停、关闭并重启接管，保留写入目标，日志不含凭证', async () => {
+  const { manager, calls, controls, tickets, admit } = managedFixture(async () => result)
+  const first = manager.upload(target, 1, options)
+  await first.ready
+  assert.deepEqual(tickets.get(1).target, [target.endpoint, target.bucket, target.objectKey])
+  const duplicate = manager.upload(target, 1, options)
+  await rejects(duplicate.ready, 'FT_BUSY')
+  await rejects(duplicate.result, 'FT_BUSY')
+  await first.pause()
+  assert.equal(tickets.size, 1)
+  await first.close()
+  await rejects(first.result, 'FT_CLOSED')
+  assert.equal(tickets.size, 0)
+  assert.deepEqual(await manager.list(options.directory, options.scope),
+    [{ taskId: 'one', direction: 'upload', paused: true }])
+  const restored = manager.upload(fresh, 2, options, undefined, true)
+  await restored.ready
+  assert.equal(tickets.get(2).pending, undefined)
+  await restored.resume()
+  admit(2)
+  assert.equal(await restored.result, result)
+  assert.deepEqual(calls.map(x => [x.current, x.operand, x.saved.ticket]), [[fresh, 2, 2]])
+  assert.deepEqual(controls, [])
+  assert.deepEqual(await manager.list(options.directory, options.scope), [])
+  assert.equal(tickets.size, 0)
+})
+
+test('托管下载取消未运行的任务，关闭保留的任务防止重启后盲目重试', async () => {
+  const { manager, journal, tasks, calls, controls, tickets } = managedFixture(async () => result)
+  const first = manager.download(target, 'a.bin', options)
+  const second = manager.upload(target, 1, other)
+  await Promise.all([first.ready, second.ready])
+  assert.deepEqual([...journal.keys()], ['one', 'two'])
+  await first.cancel()
+  await rejects(first.result, 'FT_CANCELED')
+  await second.close()
+  await rejects(second.result, 'FT_CLOSED')
+  assert.deepEqual([...journal.keys()], ['two'])
+  tasks.set('two', { phase: 'finalizing', direction: 'upload', intent: 'run' })
+  const uncertain = manager.upload(target, 3, other, undefined, true)
+  await rejects(uncertain.ready, 'FT_UNCERTAIN')
+  await rejects(uncertain.result, 'FT_UNCERTAIN')
+  assert.deepEqual([calls, controls, tickets.size], [[], [], 0])
+})
+
+test('获得名额后等待首个断点，暂停不结束实例，恢复后取消会执行清理', async () => {
+  const first = deferred(), second = deferred(), events = []
+  let notify
+  const { manager, tasks, journal, controls, calls, tickets, admit } = managedFixture((attempt, report) => {
+    notify = report
+    return attempt === 1 ? first.promise : second.promise
+  })
+  const task = manager.download(target, 'file', options, value => events.push(value))
+  await task.ready
+  admit(1)
+  await nextTurn()
+  const pausing = task.pause()
+  await nextTurn()
+  assert.deepEqual(controls, [])
+  tasks.set('one', { direction: 'download', phase: 'active', intent: 'run' })
+  notify({ confirmedBytes: '0' })
+  await nextTurn()
+  assert.deepEqual(controls, ['pause'])
+  first.reject(Error('FT_CONFLICT'))
+  await pausing
+  assert.equal(journal.get('one').paused, true)
+  await task.resume()
+  admit(1)
+  await nextTurn()
+  const canceling = task.cancel()
+  await nextTurn()
+  second.reject(Error('FT_CONFLICT'))
+  await canceling
+  await rejects(task.result, 'FT_CANCELED')
+  assert.deepEqual(calls.map(call => call.saved.ticket), [1, 1])
+  assert.deepEqual(controls, ['pause', 'resume', 'cancel', 'cleanup'])
+  assert.deepEqual(events, [{ confirmedBytes: '0' }])
+  assert.deepEqual([tickets.size, journal.size], [0, 0])
+})
+
+test('不同内存队列共享原生名额，尚在等待也拒绝其他实例写同一目标', async () => {
+  const gate = deferred();
+  const { api, queue, client, calls } = fixture(() => gate.promise);
+  const another = new api.TransferQueue();
+  const first = queue.upload(target, 1, pair, renew);
+  const waiting = another.download(target, 'sample.bin', options, renew);
+  assert.deepEqual(api.TransferScheduler.stats(), { running: 1, waiting: 1, reservedRequests: 2 });
+  await rejects(client.download(target, 'sample.bin', third, renew), 'FT_CONFLICT');
+  await rejects(another.upload(target, 3, third, renew), 'FT_CONFLICT');
+  assert.equal(calls.length, 1);
+  assert.equal(await queue.cancelQueued('/sandbox', 'a', 'one'), false);
+  assert.equal(await another.cancelQueued('/sandbox', 'a', 'one'), true);
+  await rejects(waiting, 'FT_CANCELED');
+  gate.resolve(result);
+  await first;
+  assert.deepEqual(api.TransferScheduler.stats(), { running: 0, waiting: 0, reservedRequests: 0 });
+});
+
+test('关闭时撤回双名额队首不会放行本队列的后续任务', async () => {
+  const gate = deferred()
+  const { queue, calls } = fixture(() => gate.promise)
+  const active = queue.upload(target, 1, options, renew)
+  const head = queue.download(target, 'two.bin', pair, renew)
+  const last = queue.download(target, 'last.bin', third, renew)
+  const closed = queue.close()
+  await nextTurn()
+  assert.equal(calls.length, 1)
+  gate.resolve(result)
+  await Promise.all([active, rejects(head, 'FT_CLOSED'), rejects(last, 'FT_CLOSED'), closed])
+})
+
+test('客户端与队列均使用全局 8 文件、32 分片预算，支持 1 至 4 片的并发请求', async () => {
+  const gate = deferred()
+  const { api, client, queue, calls } = fixture(() => gate.promise)
+  api.TransferScheduler.configure(8, 4, 32)
+  const jobs = []
+  for (let i = 0; i < 9; ++i) {
+    const config = { ...options, taskId: String(i), concurrency: 4 }
+    jobs.push((i % 2 ? client : queue).download(target, 'file-' + i, config, renew))
+  }
+  await nextTurn()
+  assert.equal(calls.length, 8)
+  assert.deepEqual(api.TransferScheduler.stats(), { running: 8, waiting: 1, reservedRequests: 32 })
+  assert.throws(() => api.TransferScheduler.configure(), /FT_BUSY/)
+  gate.resolve(result)
+  await Promise.all(jobs)
+  assert.equal(calls.length, 9)
+  assert.deepEqual(api.TransferScheduler.stats(), { running: 0, waiting: 0, reservedRequests: 0 })
+})
+
+test('上传方向满额时下载可以继续，三参数与默认值可用', async () => {
+  const gate = deferred()
+  const { api, client, queue, calls } = fixture(() => gate.promise)
+  api.TransferScheduler.configure(8, 4, 32, 1, 2)
+  const first = client.upload(target, 1, { ...options, concurrency: 4 }, renew)
+  const second = queue.upload({ ...target, objectKey: 'second' }, 2, { ...other, concurrency: 3 }, renew)
+  const third = client.download(target, 'third', { ...options, taskId: 'three', concurrency: 3 }, renew)
+  await nextTurn()
+  assert.deepEqual(calls.map(x => x.operation), ['upload', 'download'])
+  assert.deepEqual(api.TransferScheduler.stats(), { running: 2, waiting: 1, reservedRequests: 7 })
+  gate.resolve(result)
+  await Promise.all([first, second, third])
+  api.TransferScheduler.configure()
+  assert.equal(await queue.upload(target, 1, { ...options, concurrency: 3 }, renew), result)
+})

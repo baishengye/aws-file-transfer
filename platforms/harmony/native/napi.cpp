@@ -1,4 +1,4 @@
-#include "file_transfer.h"
+#include "file_transfer_multipart.h"
 #include <napi/native_api.h>
 
 #include <climits>
@@ -8,10 +8,11 @@
 #include <vector>
 
 namespace {
-enum class Operation { Pending, Unfinished, Acknowledge, Get, Pause, Resume, Cancel };
+enum class Operation { Pending, Unfinished, Acknowledge, Get, Pause, Resume, Cancel,
+                       QueueList, QueueAdd, QueuePause, QueueRemove };
 
 constexpr bool listsTasks(Operation operation) noexcept {
-    return operation == Operation::Pending || operation == Operation::Unfinished;
+    return operation == Operation::Pending || operation == Operation::Unfinished || operation == Operation::QueueList;
 }
 
 // ArkTS 线程复制入参，工作线程仅访问原生副本，完成回调再将结果转换为 ArkTS 值。
@@ -22,7 +23,12 @@ struct Work {
     std::string directory, scope, task;
     std::vector<std::string> taskIds;
     std::string resource, result, bytes, confirmed, phase, direction, intent;
-    bool pendingAck = false;
+    struct Record {
+        std::string task;
+        bool download, paused;
+    };
+    std::vector<Record> records;
+    bool pendingAck = false, paused = false;
     ft_status status = FT_INTERNAL;
 };
 
@@ -59,6 +65,31 @@ void execute(napi_env, void* data) noexcept {
         std::unique_ptr<ft_store, decltype(&ft_store_close)> store(raw, ft_store_close);
         if (opened != FT_OK) {
             job.status = opened;
+            return;
+        }
+        // 等待日志与传输断点由同一作用域管理。只复制任务标识、方向和暂停状态。
+        if (job.operation == Operation::QueueList) {
+            const ft_queue_record* rows = nullptr;
+            uint32_t count = 0;
+            job.status = ft_store_queue_list(store.get(), &rows, &count);
+            if (job.status != FT_OK) return;
+            job.records.reserve(count);
+            for (uint32_t i = 0; i < count; ++i) {
+                job.records.push_back({rows[i].task_id, rows[i].direction == FT_DOWNLOAD, rows[i].paused != 0});
+            }
+            return;
+        }
+        if (job.operation == Operation::QueueAdd) {
+            job.status = ft_store_queue_add(store.get(), job.task.c_str(),
+                                            job.direction == "upload" ? FT_UPLOAD : FT_DOWNLOAD, job.paused);
+            return;
+        }
+        if (job.operation == Operation::QueuePause) {
+            job.status = ft_store_queue_pause(store.get(), job.task.c_str(), job.paused);
+            return;
+        }
+        if (job.operation == Operation::QueueRemove) {
+            job.status = ft_store_queue_remove(store.get(), job.task.c_str());
             return;
         }
         if (job.operation == Operation::Acknowledge) {
@@ -121,6 +152,7 @@ void execute(napi_env, void* data) noexcept {
 const char* errorCode(ft_status status) noexcept {
     switch (status) {
         case FT_INVALID: return "FT_INVALID";
+        case FT_BUSY: return "FT_BUSY";
         case FT_NOT_FOUND: return "FT_NOT_FOUND";
         case FT_CONFLICT: return "FT_CONFLICT";
         case FT_STORAGE_ERROR: return "FT_STORAGE_ERROR";
@@ -157,15 +189,30 @@ bool makeResult(napi_env env, const Work& job, napi_value* result) noexcept {
                napi_get_boolean(env, job.pendingAck, &value) == napi_ok &&
                napi_set_named_property(env, *result, "pendingAck", value) == napi_ok;
     }
-    if (napi_create_array_with_length(env, job.taskIds.size(), result) != napi_ok) return false;
+    const bool journal = job.operation == Operation::QueueList;
+    const size_t count = journal ? job.records.size() : job.taskIds.size();
+    if (napi_create_array_with_length(env, count, result) != napi_ok) return false;
     // 数组属于外层作用域，每轮单独释放元素的临时句柄，防止长列表累积句柄。
-    for (uint32_t i = 0; i < job.taskIds.size(); ++i) {
+    for (uint32_t i = 0; i < count; ++i) {
         napi_handle_scope scope;
         if (napi_open_handle_scope(env, &scope) != napi_ok) return false;
-        const auto& id = job.taskIds[i];
         napi_value item;
-        bool ok = napi_create_string_utf8(env, id.data(), id.size(), &item) == napi_ok &&
-                  napi_set_element(env, *result, i, item) == napi_ok;
+        bool ok;
+        if (journal) {
+            const auto& row = job.records[i];
+            napi_value value;
+            ok = napi_create_object(env, &item) == napi_ok &&
+                 napi_create_string_utf8(env, row.task.data(), row.task.size(), &value) == napi_ok &&
+                 napi_set_named_property(env, item, "taskId", value) == napi_ok &&
+                 napi_create_string_utf8(env, row.download ? "download" : "upload", NAPI_AUTO_LENGTH, &value) == napi_ok &&
+                 napi_set_named_property(env, item, "direction", value) == napi_ok &&
+                 napi_get_boolean(env, row.paused, &value) == napi_ok &&
+                 napi_set_named_property(env, item, "paused", value) == napi_ok;
+        } else {
+            const auto& id = job.taskIds[i];
+            ok = napi_create_string_utf8(env, id.data(), id.size(), &item) == napi_ok;
+        }
+        ok = ok && napi_set_element(env, *result, i, item) == napi_ok;
         if (napi_close_handle_scope(env, scope) != napi_ok || !ok) return false;
     }
     return true;
@@ -198,10 +245,16 @@ napi_value queue(napi_env env, napi_callback_info info) noexcept {
         job->operation = operation;
         job->deferred = deferred;
         constexpr bool needsId = !listsTasks(operation);
-        napi_value args[4];
-        size_t count = 4; // 多留一个位置以识别多余参数。
+        constexpr bool adding = operation == Operation::QueueAdd;
+        constexpr bool withPause = adding || operation == Operation::QueuePause;
+        constexpr size_t required = adding ? 5u : withPause ? 4u : needsId ? 3u : 2u;
+        napi_value args[6];
+        size_t count = 6; // 多留一个位置以识别多余参数。
         if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok ||
-            count != (needsId ? 3u : 2u) ||
+            count != required ||
+            (adding && (!readString(env, args[3], 8, job->direction) ||
+                        (job->direction != "upload" && job->direction != "download"))) ||
+            (withPause && napi_get_value_bool(env, args[required - 1], &job->paused) != napi_ok) ||
             !readString(env, args[0], PATH_MAX - 1, job->directory) || job->directory[0] != '/' ||
             !readString(env, args[1], 100, job->scope) ||
             (needsId && !readString(env, args[2], INT_MAX, job->task))) {
@@ -227,6 +280,10 @@ napi_value queue(napi_env env, napi_callback_info info) noexcept {
 
 napi_value init(napi_env env, napi_value exports) noexcept {
     const napi_property_descriptor properties[] = {
+        {"queueList", nullptr, queue<Operation::QueueList>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"queueAdd", nullptr, queue<Operation::QueueAdd>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"queuePause", nullptr, queue<Operation::QueuePause>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"queueRemove", nullptr, queue<Operation::QueueRemove>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"pending", nullptr, queue<Operation::Pending>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"unfinished", nullptr, queue<Operation::Unfinished>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"get", nullptr, queue<Operation::Get>, nullptr, nullptr, nullptr, napi_default, nullptr},

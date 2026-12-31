@@ -11,6 +11,7 @@ typedef void (^AWSFTProgress)(NSDictionary *progress);
  * target 包含 endpoint、region、bucket、objectKey、accessKeyId、secretAccessKey、
  * sessionToken 和 expirationUnixSeconds。每次调用重新传入有效临时凭证。
  * options 包含 directory、scope、taskId、partBytes、concurrency 和 maxParts。
+ * concurrency 为 1 至 4 的整数，实际分片并发同时受全局配置限制。
  * directory 是已存在的应用私有目录绝对路径。返回 nil 或 NO 表示失败，
  * error.localizedDescription 为 FT_ 错误码。
  *
@@ -23,6 +24,24 @@ __attribute__((visibility("default")))
 
 - (instancetype)init NS_UNAVAILABLE;
 + (instancetype)new NS_UNAVAILABLE;
+
+/**
+ * 共享分片调度器，仅操作内存。configure 接受总文件数 files（1 至 8）、单文件的
+ * 分片上限 parts（1 至 4）、全局请求名额 requests（1 至 32），三者默认均为 2。
+ * uploads 和 downloads 分别限制同时上传或下载的文件数（1 至 8），省略时各取 files。
+ * 仅在没有任务实例时允许配置。stats 返回 running、waiting、reservedRequests。
+ * 任务建议通过 AWSFTManagedTask 管理。
+ *
+ * 自定义桥可用 claim 登记 direction、options 与写入目标，返回 ticket。上传目标
+ * 为 endpoint、bucket、objectKey，下载为 destination。enqueue 后订阅 whenReady，
+ * 获准后将 ticket 放进传输 options。撤回等待用 withdraw。执行退出后用 finish 归还
+ * 名额，release 释放任务和目标。op 放在请求字典中，不能持久化或复用旧 ticket。
+ */
++ (nullable NSDictionary *)schedule:(NSDictionary *)request
+                              error:(NSError * _Nullable * _Nullable)error;
+
+/// 等待名额不占用网络线程。完成回调只调用一次，可能同步触发或运行在其他工作线程。
++ (void)whenReady:(NSNumber *)ticket completion:(void (^)(NSError * _Nullable error))completion;
 
 /// 直接打开可随机读取的本地文件 URL，创建或继续分片上传。返回本批次的最终进度。
 + (nullable NSDictionary *)upload:(NSDictionary *)target
@@ -53,6 +72,8 @@ __attribute__((visibility("default")))
  * 对指定 directory、scope 操作任务库。pending、unfinished 返回任务 ID 数组。
  * 其余操作须提供 taskId，get、pause、resume、cancel 返回任务快照，acknowledge
  * 成功返回 @YES。resume 只更改意图，随后需重新调用上传或下载。
+ * queueList 按入队顺序列出 taskId、direction 和 paused。queueAdd 需传以上三个
+ * 字段，queuePause 需 taskId 和布尔值 paused，queueRemove 需 taskId。
  */
 + (nullable id)store:(NSString *)action
              options:(NSDictionary *)options
@@ -70,6 +91,46 @@ __attribute__((visibility("default")))
                    expectedETag:(NSString *)etag
                        progress:(nullable AWSFTProgress)progress
                           error:(NSError * _Nullable * _Nullable)error;
+
+@end
+
+/**
+ * 单个原生分片任务。创建时独占任务与写入目标，并将待办写入当前作用域的任务库。
+ * 创建和控制涉及本地存储，请放在工作线程。提供 restore:YES 接管同方向旧待办时，
+ * 由宿主重新提供原文件、目标和有效授权。等待日志不会保存这些数据。
+ */
+__attribute__((visibility("default")))
+@interface AWSFTManagedTask : NSObject
+
+- (instancetype)init NS_UNAVAILABLE;
++ (instancetype)new NS_UNAVAILABLE;
+
++ (nullable instancetype)upload:(NSDictionary *)target
+                         source:(NSURL *)url
+                        options:(NSDictionary *)options
+                        restore:(BOOL)restore
+                          error:(NSError * _Nullable * _Nullable)error;
+
++ (nullable instancetype)download:(NSDictionary *)target
+                      destination:(NSString *)name
+                          options:(NSDictionary *)options
+                          restore:(BOOL)restore
+                            error:(NSError * _Nullable * _Nullable)error;
+
+/// 启动或恢复，成功入队后本轮 completion 恰好一次。回调在工作线程，勿阻塞或抛异常。
+/// 暂停或取消导致本轮以 FT_CONFLICT 退出。暂停时保留句柄，等待回调后可再次调用此方法。
+- (BOOL)startWithProgress:(nullable AWSFTProgress)progress
+               completion:(void (^)(NSDictionary * _Nullable result, NSError * _Nullable failure))completion
+                    error:(NSError * _Nullable * _Nullable)error;
+
+/// 保存暂停意图，撤回未执行请求。已进入传输但尚无任务行时，等待首次进度或传输退出。
+- (BOOL)pause:(NSError * _Nullable * _Nullable)error;
+
+/// 保存取消意图，执行者退出后清理并移除待办。若任务空闲，会在当前工作线程同步清理。
+- (BOOL)cancel:(NSError * _Nullable * _Nullable)error;
+
+/// 释放空闲句柄，保留待办以便下次恢复。正在排队或执行时返回 FT_BUSY。
+- (BOOL)close:(NSError * _Nullable * _Nullable)error;
 
 @end
 

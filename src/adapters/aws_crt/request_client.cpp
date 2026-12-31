@@ -1,4 +1,5 @@
 #include "request_client.h"
+#include "file_transfer_multipart.h"
 #include "multipart_retry.h"
 #include <aws/io/tls_channel_handler.h>
 
@@ -261,7 +262,8 @@ struct RequestClient::Impl {
         config.signing_config = &signing;
         config.memory_limit_in_bytes = 256ULL * 1024 * 1024;
         config.throughput_target_gbps = 0.5;
-        config.max_active_connections_override = 2;
+        // 每个传输使用自己的 CRT 客户端，实际并行数由共享调度器分配。
+        config.max_active_connections_override = FT_MAX_CONCURRENT_PARTS;
         config.retry_config.retry_mode = AWS_S3_RETRY_MODE_NONE;
         config.connect_timeout_ms = 5000;
         client = aws_s3_client_new(allocator, &config);

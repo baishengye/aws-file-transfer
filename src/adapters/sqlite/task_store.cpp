@@ -177,6 +177,17 @@ void initialize(sqlite3* db) {
             PRAGMA user_version=2;
         )sql");
     }
+    // 仅增加独立待办表，旧版仍可读取 v2 断点。禁止写入文件 URI、对象键、凭证或回调。
+    // 显式 INTEGER PRIMARY KEY 在 VACUUM 后仍保留登记顺序。
+    exec(db, R"sql(
+        CREATE TABLE IF NOT EXISTS transfer_queue(
+            seq INTEGER PRIMARY KEY,
+            task_id TEXT UNIQUE NOT NULL CHECK(length(CAST(task_id AS BLOB)) BETWEEN 1 AND 255),
+            direction INTEGER NOT NULL CHECK(direction IN (0,1)),
+            paused INTEGER NOT NULL CHECK(paused IN (0,1))
+        ) STRICT;
+        SELECT seq,task_id,direction,paused FROM transfer_queue LIMIT 0;
+    )sql");
     exec(db, "SELECT task_id,resource_id,upload_id,result,total_bytes,part_bytes,confirmed_bytes,"
              "intent,run_epoch,phase,pending_ack,direction,object_version,temporary_id FROM transfer_tasks LIMIT 0;"
              "SELECT task_id,part_no,length,etag FROM transfer_parts LIMIT 0");
@@ -473,6 +484,42 @@ bool TaskStore::acknowledge(const std::string& id) {
     auto* db = impl_->db();
     Query(db, "UPDATE transfer_tasks SET pending_ack=0 WHERE task_id=? AND phase=2", id).execute();
     return sqlite3_changes(db) == 1;
+}
+
+std::vector<QueueEntry> TaskStore::queue() {
+    std::vector<QueueEntry> result;
+    Query query(impl_->db(), "SELECT task_id,direction,paused FROM transfer_queue ORDER BY seq");
+    while (query.row()) {
+        auto task = query.text(0);
+        auto direction = query.number(1), paused = query.number(2);
+        check(!task.empty() && task.size() <= 255 && task.find('\0') == std::string::npos &&
+              direction <= 1 && paused <= 1);
+        result.push_back({std::move(task), static_cast<Direction>(direction), paused == 1});
+    }
+    return result;
+}
+
+bool TaskStore::enqueue(const QueueEntry& entry) {
+    validText(entry.id);
+    require(entry.id.size() <= 255);
+    auto db = impl_->db();
+    Query(db, "INSERT INTO transfer_queue(task_id,direction,paused) VALUES(?,?,?) "
+              "ON CONFLICT(task_id) DO NOTHING", entry.id, uint32_t(entry.direction), entry.paused).execute();
+    return sqlite3_changes(db) == 1;
+}
+
+bool TaskStore::pauseQueued(const std::string& id, bool paused) {
+    validText(id);
+    require(id.size() <= 255);
+    auto db = impl_->db();
+    Query(db, "UPDATE transfer_queue SET paused=? WHERE task_id=?", paused, id).execute();
+    return sqlite3_changes(db) == 1;
+}
+
+void TaskStore::removeQueued(const std::string& id) {
+    validText(id);
+    require(id.size() <= 255);
+    Query(impl_->db(), "DELETE FROM transfer_queue WHERE task_id=?", id).execute();
 }
 
 } // namespace ft

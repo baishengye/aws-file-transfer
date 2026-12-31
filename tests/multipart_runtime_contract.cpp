@@ -4,6 +4,8 @@
 #include "ports/object_request.h"
 
 #include <algorithm>
+#include <atomic>
+#include <future>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -347,7 +349,7 @@ void invalid(ft_s3_target target, int fd, const ft_transfer_options& options, ft
     opt = options;
     opt.concurrency = 0;
     reject(opt);
-    opt.concurrency = 3;
+    opt.concurrency = FT_MAX_CONCURRENT_PARTS + 1;
     reject(opt);
     opt = options;
     opt.max_parts = 10001;
@@ -666,7 +668,7 @@ int main(int argc, char** argv) {
     ft_s3_target target{sizeof(target), FT_ABI_VERSION, "https://objects.example.test", "us-east-1",
                         "fixture-bucket", "docs/data +%", "test-id", "test-secret", "test-token",
                         std::time(nullptr) + 3600, "/system/etc/security/certificates"};
-    ft_transfer_options opt{sizeof(opt), FT_ABI_VERSION, argv[2], "account", "task-A", unit, 1, 0};
+    ft_transfer_options opt{sizeof(opt), FT_ABI_VERSION, argv[2], "account", "task-A", unit, 1, 0, 0};
     if (action.rfind("cleanup-", 0) == 0) {
         cleanup(action, target, opt);
         return 0;
@@ -679,7 +681,162 @@ int main(int argc, char** argv) {
     auto upload = [&] { return ft_s3_upload_fd(&target, fd, &opt, &out); };
     auto download = [&] { return ft_s3_download_file(&target, destination, &opt, &out); };
     const std::vector<uint32_t> first{1}, firstTwo{1, 2}, lastTwo{2, 3}, outer{1, 3};
-    if (action == "invalid") {
+    if (action == "direction-limits") {
+        // 上传占满后允许下载先走。两个方向都有可用名额时，恢复全局先来先服务。
+        EXPECT(ft_scheduler_configure_ex(8, 4, 32, 2, 8), FT_OK);
+        EXPECT(ft_scheduler_configure_ex(9, 4, 32, 1, 1), FT_INVALID);
+        EXPECT(ft_scheduler_configure_ex(8, 4, 32, 0, 1), FT_INVALID);
+        EXPECT(ft_scheduler_configure_ex(8, 4, 32, 1, 9), FT_INVALID);
+        EXPECT(ft_scheduler_configure(8, 5, 32), FT_INVALID);
+        EXPECT(ft_scheduler_configure(8, 4, 33), FT_INVALID);
+        uint64_t ids[10]{};
+        int ready[10]{};
+        opt.concurrency = 4;
+        for (unsigned i = 0; i < 10; ++i) {
+            auto name = std::to_string(i);
+            opt.task_id = name.c_str();
+            EXPECT(ft_scheduler_claim(&opt, i < 3 ? FT_UPLOAD : FT_DOWNLOAD, target.endpoint, target.bucket,
+                                      name.c_str(), name.c_str(), &ids[i]), FT_OK);
+            EXPECT(ft_scheduler_enqueue(ids[i]), FT_OK);
+            EXPECT(ft_scheduler_on_ready(ids[i], [](ft_status rc, void* data) {
+                CHECK(rc == FT_OK);
+                ++*static_cast<int*>(data);
+            }, &ready[i]), FT_OK);
+        }
+        uint32_t active, queued, used;
+        ft_scheduler_stats(&active, &queued, &used);
+        CHECK(active == 8 && queued == 2 && used == 32);
+        CHECK(ready[0] && ready[1] && !ready[2] && ready[8] && !ready[9]);
+        EXPECT(ft_scheduler_configure_ex(1, 1, 1, 1, 1), FT_BUSY);
+        EXPECT(ft_scheduler_release(ids[0]), FT_OK);
+        CHECK(ready[2] == 1 && !ready[9]);
+        EXPECT(ft_scheduler_release(ids[3]), FT_OK);
+        CHECK(ready[9] == 1);
+        for (unsigned i = 0; i < 10; ++i) {
+            CHECK(ready[i] == 1);
+            if (i != 0 && i != 3) EXPECT(ft_scheduler_release(ids[i]), FT_OK);
+        }
+        ft_scheduler_stats(&active, &queued, &used);
+        CHECK(!active && !queued && !used);
+        EXPECT(ft_scheduler_configure(2, 2, 2), FT_OK);
+    } else if (action == "four-ranges") {
+        EXPECT(ft_scheduler_configure(8, 4, 32), FT_OK);
+        opt.part_bytes = 256 * 1024;
+        opt.concurrency = 4;
+        EXPECT(download(), FT_OK);
+        progress(out, 52, 0, total);
+        std::sort(calls.read.begin(), calls.read.end());
+        CHECK(calls.read.size() == 52);
+        for (unsigned i = 0; i < 52; ++i) CHECK(calls.read[i] == i + 1);
+    } else if (action == "scheduler-stress") {
+        // 12 个生产者轮流争用 3 份名额。通知可能从另一个线程到达，撤回和就绪只能成功其一。
+        EXPECT(ft_scheduler_configure(3, 2, 3), FT_OK);
+        std::atomic<unsigned> slots{0}, peak{0}, completed{0}, canceled{0};
+        std::vector<std::thread> producers;
+        for (unsigned n = 0; n < 12; ++n) producers.emplace_back([&, n, config = opt]() mutable {
+            auto task = "task-" + std::to_string(n);
+            config.task_id = task.c_str();
+            config.concurrency = 1 + n % 2;
+            for (unsigned round = 0; round < 200; ++round) {
+                uint64_t ticket = 0;
+                EXPECT(ft_scheduler_claim(&config, FT_DOWNLOAD, nullptr, nullptr, nullptr, task.c_str(), &ticket), FT_OK);
+                EXPECT(ft_scheduler_enqueue(ticket), FT_OK);
+                std::promise<ft_status> notice;
+                auto result = notice.get_future();
+                EXPECT(ft_scheduler_on_ready(ticket, [](ft_status status, void* data) {
+                    static_cast<std::promise<ft_status>*>(data)->set_value(status);
+                }, &notice), FT_OK);
+                bool withdrawn = round % 4 == 0 && ft_scheduler_withdraw(ticket) == FT_OK;
+                CHECK(result.get() == (withdrawn ? FT_CONFLICT : FT_OK));
+                if (withdrawn) ++canceled;
+                else {
+                    unsigned current = slots.fetch_add(config.concurrency) + config.concurrency;
+                    CHECK(current <= 3);
+                    auto old = peak.load();
+                    while (current > old && !peak.compare_exchange_weak(old, current)) {}
+                    std::this_thread::yield();
+                    slots -= config.concurrency;
+                    ++completed;
+                }
+                EXPECT(ft_scheduler_release(ticket), FT_OK);
+            }
+        });
+        for (auto& producer : producers) producer.join();
+        uint32_t r, w, used;
+        ft_scheduler_stats(&r, &w, &used);
+        CHECK(completed + canceled == 2400 && completed >= 1800 && slots == 0 && !r && !w && !used);
+        std::printf("native scheduler: completed=%u withdrawn=%u peak=%u remaining=%u\n",
+                    completed.load(), canceled.load(), peak.load(), used);
+    } else if (action == "scheduler") {
+        uint64_t a, b, c, extra;
+        EXPECT(ft_scheduler_configure(0, 2, 2), FT_INVALID);
+        EXPECT(ft_scheduler_configure(3, 2, 2), FT_OK);
+        auto claim = [&](uint64_t& id, const char* endpoint) {
+            return ft_scheduler_claim(&opt, FT_UPLOAD, endpoint, target.bucket, target.object_key, nullptr, &id);
+        };
+        EXPECT(claim(a, target.endpoint), FT_OK);
+        EXPECT(claim(extra, target.endpoint), FT_BUSY);
+        EXPECT(ft_scheduler_configure(1, 1, 1), FT_BUSY);
+        opt.scope = "other";
+        opt.task_id = "B";
+        EXPECT(claim(extra, "https://OBJECTS.EXAMPLE.test:0443"), FT_CONFLICT);
+        EXPECT(upload(), FT_CONFLICT); // 普通同步 API 也受实例占用约束。
+        opt.concurrency = 2;
+        EXPECT(ft_scheduler_claim(&opt, FT_DOWNLOAD, nullptr, nullptr, nullptr, "out", &b), FT_OK);
+        opt.scope = "account";
+        opt.task_id = "C";
+        opt.concurrency = 1;
+        EXPECT(ft_scheduler_claim(&opt, FT_DOWNLOAD, nullptr, nullptr, nullptr, "out", &extra), FT_CONFLICT);
+        EXPECT(ft_scheduler_claim(&opt, FT_DOWNLOAD, nullptr, nullptr, nullptr, "out-2", &c), FT_OK);
+        auto stats = [](unsigned r, unsigned w, unsigned n) {
+            uint32_t active, waiters, slots;
+            ft_scheduler_stats(&active, &waiters, &slots);
+            CHECK(active == r && waiters == w && slots == n);
+        };
+        EXPECT(ft_scheduler_enqueue(a), FT_OK);
+        EXPECT(ft_scheduler_enqueue(b), FT_OK);
+        EXPECT(ft_scheduler_enqueue(c), FT_OK);
+        stats(1, 2, 1);
+        auto observe = [](ft_status status, void* p) {
+            ft_scheduler_stats(nullptr, nullptr, nullptr); // 验证通知已退出临界区。
+            CHECK(*static_cast<int*>(p) == -1);
+            *static_cast<int*>(p) = status;
+        };
+        int first = -1, second = -1, third = -1;
+        EXPECT(ft_scheduler_on_ready(a, observe, &first), FT_OK);
+        EXPECT(ft_scheduler_on_ready(a, observe, &first), FT_BUSY);
+        EXPECT(ft_scheduler_on_ready(b, observe, &second), FT_OK);
+        EXPECT(ft_scheduler_on_ready(c, observe, &third), FT_OK);
+        CHECK(first == FT_OK && second == -1 && third == -1);
+        EXPECT(ft_scheduler_withdraw(a), FT_CONFLICT);
+        EXPECT(ft_scheduler_withdraw(b), FT_OK);
+        CHECK(second == FT_CONFLICT && third == FT_OK);
+        stats(2, 0, 2);
+        EXPECT(ft_scheduler_enqueue(b), FT_OK);
+        EXPECT(ft_scheduler_release(c), FT_OK);
+        stats(1, 1, 1);
+        opt.scheduler_ticket = a;
+        EXPECT(upload(), FT_CONFLICT); // 错误任务不能借他人名额。
+        opt.task_id = "task-A";
+        opt.concurrency = 2;
+        auto checkBusy = [](const ft_transfer_progress*, void* data) {
+            EXPECT(ft_scheduler_release(*static_cast<uint64_t*>(data)), FT_BUSY);
+        };
+        EXPECT(ft_s3_upload_fd_observed(&target, fd, &opt, checkBusy, &a, &out), FT_OK);
+        CHECK(out.completed && out.peak_in_flight <= 1);
+        EXPECT(ft_scheduler_finish(a), FT_OK);
+        stats(1, 0, 2);
+        EXPECT(upload(), FT_CONFLICT);
+        EXPECT(ft_scheduler_release(a), FT_OK);
+        EXPECT(ft_scheduler_release(b), FT_OK);
+        EXPECT(ft_scheduler_enqueue(a), FT_NOT_FOUND);
+        stats(0, 0, 0);
+    } else if (action == "legacy-options") {
+        opt.struct_size = offsetof(ft_transfer_options, scheduler_ticket);
+        opt.scheduler_ticket = UINT64_MAX;
+        EXPECT(upload(), FT_OK);
+        CHECK(out.completed);
+    } else if (action == "invalid") {
         invalid(target, fd, opt, out);
     } else if (action == "short-range" || action == "short-resume") {
         opt.part_bytes = 256 * 1024;

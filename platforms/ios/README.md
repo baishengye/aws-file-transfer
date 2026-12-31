@@ -9,7 +9,7 @@
 | 目的 | 方案 | 选择 iPhone 模拟器后操作 |
 | --- | --- | --- |
 | 编译正式动态框架 | `AWSFT` | ⌘B，在 Products 中右键 `AWSFT.framework` 选择 Show in Finder |
-| 运行离线单元测试 | `AWSFT` | ⌘U，检查 ABI、HTTP 拒绝、任务重开、账号隔离和文件清理 |
+| 运行离线单元测试 | `AWSFT` | ⌘U，检查 ABI、任务重开、并发排队、暂停、取消、账号隔离和文件清理 |
 | 启动带界面的诊断应用 | `AWSFTProbe` | 从工作区或[示例工程](../../examples/ios-probe/AWSFTProbe.xcodeproj)启动，按 ⌘R |
 
 `AWSFT` 是库，没有独立的启动界面。正式框架只接受 HTTPS，使用 Apple 系统信任链。两套工程都直接编译 `AWSFTTransfer.mm` 和仓库的 `src/`。示例工程单独编译并嵌入 `AWSFTDiagnostics.framework`，仅供模拟器测试。修改共享源码后，重新构建所选方案即可生效。
@@ -20,9 +20,68 @@
 - ⌘B 生成当前目标平台的单个 framework。若需同时交付两个切片，保留原有的可选打包命令 `bash scripts/build-ios.sh`，生成 `.work/ios/AWSFT.xcframework`。该命令从锁定源码独立构建，需要 CMake 3.22+、Ninja、Python 3 和 Xcode。宿主选择 **Embed & Sign**，使用 `#import <AWSFT/AWSFTTransfer.h>` 或 Swift 的 `import AWSFT`。
 - 仅更新第三方依赖时才需要重建 Vendor。在仓库根目录依次运行 `bash scripts/fetch-harmony-crt.sh`、`bash scripts/prepare-harmony-sqlite.sh`、`python3 -B scripts/prepare-ios-vendor.py`。用 `python3 -B scripts/prepare-ios-vendor.py --check` 离线核对当前依赖。更新后复测 Debug 与 Release。
 
+## 多文件调度与持久化
+
+独立 iOS 应用可直接使用 `AWSFTManagedTask`。分片上传、分段下载的同步接口和任务句柄共享进程内调度器。等待中的句柄不占传输线程。调度器按入队顺序分配名额，某个方向的文件数已满时，另一方向仍可执行。仅在没有任务实例时修改配置。调用 `[AWSFTTransfer schedule:@{@"op": @"configure"} error:&error]` 会重置为默认值。
+
+| 配置字段 | 可选整数 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `files` | 1 至 8 | 2 | 所有方向同时执行的文件总数上限 |
+| `parts` | 1 至 4 | 2 | 每个文件同时处理的分片数上限 |
+| `requests` | 1 至 32 | 2 | 所有文件共用的分片名额上限 |
+| `uploads` | 1 至 8 | `files` | 同时上传的文件数上限 |
+| `downloads` | 1 至 8 | `files` | 同时下载的文件数上限 |
+
+任务占用的名额取 `options.concurrency`、`parts` 和 `requests` 的最小值。方向配额与总文件数同时生效。名额代表调度预算，实际在途请求数还受剩余分片数等因素影响。提高并发会增加内存、连接和文件读写开销。
+
+```objc
+// 启动时配置一次。stats 可随时读取 running、waiting、reservedRequests。
+NSError *error = nil;
+// 合计最多 4 个文件，同时上传不超过 2 个，同时下载不超过 3 个。
+NSDictionary *limits = @{@"op": @"configure", @"files": @4, @"parts": @4, @"requests": @8,
+                         @"uploads": @2, @"downloads": @3};
+if (![AWSFTTransfer schedule:limits error:&error]) return;
+NSDictionary *stats = [AWSFTTransfer schedule:@{@"op": @"stats"} error:&error];
+```
+
+下例假设宿主已创建私有目录 `directory`，按下文准备好 `target` 和已授权的文件 URL `source`。创建实例、暂停、取消和恢复都在工作线程调用。宿主持有返回的任务实例即可控制单个文件。
+
+```objc
+static AWSFTManagedTask *submit(NSDictionary *target, NSURL *source, NSString *directory,
+                                NSString *taskID, BOOL restore, AWSFTProgress onProgress,
+                                void (^finish)(NSDictionary *, NSError *), NSError **error) {
+    NSDictionary *options = @{
+        @"directory": directory, @"scope": @"test-user", @"taskId": taskID,
+        @"partBytes": @(5 * 1024 * 1024), @"concurrency": @2, @"maxParts": @0
+    };
+    AWSFTManagedTask *task = [AWSFTManagedTask upload:target source:source options:options
+                                             restore:restore error:error];
+    if (![task startWithProgress:onProgress completion:finish error:error]) return nil;
+    return task;
+}
+```
+
+下载改用 `[AWSFTManagedTask download:target destination:name options:options restore:restore error:&error]`。每个任务的目录、scope 与 taskId 必须唯一，重复申请返回 `FT_BUSY`。不同任务写入同一 S3 对象或同一目录下的同名文件返回 `FT_CONFLICT`。已暂停的实例仍保留任务与写入目标，直到取消或关闭。保护范围为同一进程中的分片传输，宿主仍需协调其他进程、其他客户端和整文件请求。
+
+| 操作 | 行为 |
+| --- | --- |
+| `[task pause:&error]` | 保存暂停意图，撤回等待任务或等待在途请求退出。若刚开始读取文件、尚未创建断点，会等待首次进度或本轮退出。 |
+| `[task startWithProgress:onProgress completion:finish error:&error]` | 首次启动、暂停后恢复，或继续已用完片数预算的任务。上一轮回调结束后再启动下一轮。 |
+| `[task cancel:&error]` | 取消后清理未完成的分片与临时文件，清理成功才删除待办。空闲时同步清理，运行时等待本轮回调确认结果。 |
+| `[task close:&error]` | 释放空闲实例并保留待办。正在排队或执行时返回 `FT_BUSY`。 |
+
+每次成功入队都会有一次完成回调。暂停和取消主动结束本轮时返回 `FT_CONFLICT`，控制或清理失败请检查实际错误码。传输成功会释放实例并删除待办，仍需业务确认。传输失败会释放实例并保留待办，凭证过期后由宿主续签再恢复。恢复时先读取日志和已有断点。
+
+```objc
+NSDictionary *account = @{@"directory": directory, @"scope": @"test-user"};
+NSArray *records = [AWSFTTransfer store:@"queueList" options:account error:&error];
+```
+
+记录按入队顺序包含 `taskId`、`direction` 和 `paused`。等待日志不保存文件地址、对象键、凭证或回调。重启后应由宿主重新提供原文件、目标和授权，以 `restore:YES` 创建同方向实例。对已暂停的记录，用户明确恢复后再调用启动方法。上传合并结果未知时请先核实，取消后清理失败时请重试清理。若成功后还没来得及移除待办就退出，先处理已有结果，再对已无实例的任务调用 `store:@"queueRemove"`，不要重复传输。
+
 ## 上传后下载
 
-所有方法同步执行。把传输放在工作队列，进度回调在该线程串行运行。若需刷新界面，再异步派发到主线程。不要将凭证、完整参数字典或安全作用域 URL 写入日志。
+下例使用 `AWSFTTransfer` 的同步接口。把传输放在工作队列，进度回调在该线程串行运行。若需刷新界面，再异步派发到主线程。不要将凭证、完整参数字典或安全作用域 URL 写入日志。
 
 下例假设 `target` 已由业务服务下发，`source` 是系统文件选择器返回的本地 URL，`directory` 是已创建的私有目录。两个任务 ID 必须由宿主保存，并在恢复时复用。只有业务方完成幂等处理后才确认成功结果。
 
@@ -67,7 +126,7 @@ static void roundTrip(NSDictionary *target, NSURL *source, NSString *directory,
 | `scope` | 独立的环境、租户和账号标识，最多 100 个 UTF-8 字节。 |
 | `taskId` | 作用域内唯一的稳定字符串，最多 255 个 UTF-8 字节。 |
 | `partBytes` | 整数。上传 5 至 8 MiB，下载 256 KiB 至 8 MiB，最多 10000 片。恢复时保持不变。 |
-| `concurrency` | 同一任务同时在途的分片数上限，整数 1 或 2。 |
+| `concurrency` | 同一任务同时在途的分片数上限，整数 1 至 4。 |
 | `maxParts` | 每次新增传输的片数上限，整数 1 至 10000。0 表示本次处理所有缺片。 |
 
 分片上传和分段下载共用进度字典。传输量变化时，分片内约每 200 毫秒回调一次。开始或恢复、分片确认和任务完成会单独通知。很快完成的请求可能没有中间采样。等待分片期间若字节数没有变化，约每秒补报一次原值。

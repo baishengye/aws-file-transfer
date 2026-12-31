@@ -22,7 +22,7 @@ Gradle 默认把 32 位和 64 位的 `libawsft.so` 打进同一个 AAR。CMake �
 
 | 模块目录 | 用途 |
 | --- | --- |
-| `transfer/src/main/java/io/awsft/transfer/` | Java 接口。S3Transfer 在工作线程同步执行，TransferQueue 提供异步队列、速度估算与续签，TransferStore 读写 SDK 私有任务库 |
+| `transfer/src/main/java/io/awsft/transfer/` | Java 接口。S3Transfer 提供同步传输与全局调度，ManagedTask 管理持久化任务，TransferQueue 提供异步排队、速度估算与续签，TransferStore 读写 SDK 私有任务库 |
 | `transfer/src/main/cpp/` | CMake 和 JNI。直接编译仓库共享的 `src/` 和 `include/`，通过链接脚本限制导出 |
 | `transfer/src/test/` | JVM 队列测试 |
 | `transfer/src/androidTest/` | 真机上的 JNI、任务库迁移、账号隔离与描述符测试 |
@@ -34,4 +34,43 @@ Gradle 默认把 32 位和 64 位的 `libawsft.so` 打进同一个 AAR。CMake �
 - 界面按 `transferredBytes / totalBytes` 显示累计进度。该值已经包含确认和在途部分，重试时可能回退。队列按实时读数估算速度和剩余秒数。
 - `confirmedBytes` 表示回执已持久化的字节数。只有 `completed` 为真，才能确认上传已合并或下载已发布。请在回调线程快速返回，在主线程更新界面。
 
-重启后用 `recoverable` 查找已入库且可继续的任务。宿主需重新取得凭证、重开源文件并提交。尚未启动的排队项只在内存中。通过 `AndroidSource` 接管已授权的完整只读文件，等 Future 完成再关闭。当前明确拒绝管道及容器子区间，不会自动复制文件。真实提供者的授权与撤权验证留到 P1。
+旧接口 `TransferQueue.recoverable` 只查找已入库且可继续的分片任务，`TransferQueue` 的等待项随进程退出而消失。需要恢复等待项时使用下文的 `ManagedTask`。通过 `AndroidSource` 接管已授权的完整只读文件，等 Future 完成再关闭。当前明确拒绝管道及容器子区间，不会自动复制文件。真实提供者的授权与撤权验证留到 P1。
+
+### 全局并发与持久化任务
+
+同一进程内的分片上传、分段下载共用调度器，覆盖 `ManagedTask`、`TransferQueue` 和直接调用的 `S3Transfer.upload`、`S3Transfer.download`。默认最多同时执行 2 个文件，每个文件最多 2 片，同时分配的分片请求名额最多 2 个。空闲时调用 `S3Transfer.configure()` 可恢复默认值。实例未释放时修改返回 `FT_BUSY`，参数越界返回 `FT_INVALID`。
+
+```java
+// 最多 5 个文件，每个文件最多 3 片，共 10 个分片请求名额。
+// 其中上传最多 2 个文件，下载最多 4 个文件。
+S3Transfer.configure(5, 3, 10, 2, 4);
+```
+
+| 参数 | 范围 | 用途 |
+| --- | --- | --- |
+| `files` | 1 到 8 | 所有文件的并发上限 |
+| `parts` | 1 到 4 | 每文件分片并发上限 |
+| `requests` | 1 到 32 | 全部分片请求共享的名额 |
+| `uploads`、`downloads` | 各 1 到 8 | 上传、下载各自的文件上限，仍受 `files` 约束 |
+
+三参数形式 `S3Transfer.configure(files, parts, requests)` 将两个方向的上限都设为 `files`。任务通过 `S3Transfer.Options` 的 `concurrency` 申请 1 到 4 个名额，实际预留量取 `concurrency`、`parts` 和 `requests` 中的最小值。某个方向已满时，另一方向仍可继续。两个方向都有空位时按入队顺序分配，先到任务的请求名额不足时，后到的小任务不能插队。`S3Transfer.stats()` 返回 `running`、`waiting` 和 `reservedRequests`。线程按需启动，空闲后回收。请求并发越高，分片缓冲占用越大，在 ARMv7 等内存受限设备上建议从默认值开始压测。
+
+同一目录、scope 和 taskId 只允许一个实例，重复登记返回 `FT_BUSY`。上传独占端点、桶和对象键，下载独占本地目录和文件名。其他任务同时写同一目标会返回 `FT_CONFLICT`，包括等待和暂停中的实例。同一对象可并行下载到不同文件。本地登记无法阻止其他进程或设备修改远端对象。
+
+`ManagedTask` 会在创建时登记待办，启动后在获得名额时才使用工作线程。下例在工作线程上操作，`dir` 为已创建的私有目录，`target` 包含本次授权，`fd` 由宿主保持有效。托管任务的 `maxParts` 设为 0。
+
+```java
+S3Transfer.Options plan = new S3Transfer.Options(dir, scope, taskId, 5242880L, 1, 0);
+ManagedTask job = ManagedTask.upload(target, fd, plan, false);
+// 下载创建方式为 ManagedTask.download(target, "report.zip", plan, false)
+CompletionStage<S3Transfer.Progress> attempt = job.start(progress -> {
+    // 用 transferredBytes 与 totalBytes 更新当前任务的进度，界面操作切回主线程。
+});
+```
+
+- 调用 `job.pauseWhenReady()` 或 `job.cancelWhenReady()` 时，若尚在计算文件身份，SDK 会等到首个进度或调用退出再保存控制意图。返回的 `CompletionStage<Void>` 只确认控制操作，待 `attempt` 结束后再重用描述符。已暂停或取消的本轮通常以 `FT_CONFLICT` 结束。同步的 `pause()` 和 `cancel()` 在分片断点尚未创建时可能返回 `FT_NOT_FOUND`。
+- 暂停或授权过期后，可用 `job.renew(freshTarget)` 更新同一对象的授权，再调用 `job.start(listener)` 继续。取消时 SDK 会尝试清理未完成的上传会话或下载临时文件。若清理失败，可更新授权后再调用 `cancel()`。
+- 成功与取消清理完毕后自动移除待办并关闭实例。业务写入成功结果后再调用 `TransferStore.acknowledge(dir, scope, taskId)`。未完成任务不再使用时调用 `job.close()`，归还名额和目标并保留日志。正在传输时请先暂停并等待本轮退出。
+- 重启后用 `TransferStore.queueList(dir, scope)` 按登记顺序读取 taskId、direction 和 paused。仅在宿主重新提供同一文件、目标和授权后，以最后一个参数 `true` 重建对应实例。对暂停项，等用户明确继续时再调用 `start`。待办表不保存 URI、描述符、对象键和临时凭证。已成功、已取消或合并状态不明的旧任务不能重放，按 `TransferStore.get` 结果分别确认、清理或核实后，再用 `TransferStore.queueRemove` 移除相应待办。
+
+需要自行管理任务生命周期时，可通过 `S3Transfer.Task.claimUpload` 或 `claimDownload` 登记内存实例。每轮先 `enqueue()` 再注册一次 `ready()`，获得名额后在工作线程上传或下载，本轮调用退出后 `finish()`，最终 `close()`。对同一实例的控制请串行执行，避免在进度回调里同步等待其他任务。

@@ -4,6 +4,7 @@
 
 - [Android Studio SDK 工程](platforms/android/README.md) · [Android 诊断应用](examples/android-probe/README.md)
 - [iOS 原生 SDK](platforms/ios/README.md) · [Xcode 模拟器诊断应用](examples/ios-probe/README.md)
+- [0.2.1 原生多文件调度、任务控制与重启恢复](docs/native-queue.md)
 - [本轮三端开发验证记录](docs/mobile-results.md)
 - [观看 HarmonyOS 真机完整回放](docs/harmony-flow.html) · 用浏览器打开，逐步查看上传、暂停、重启续传、下载、校验和清理
 - [中文 API 参考](docs/api.md)

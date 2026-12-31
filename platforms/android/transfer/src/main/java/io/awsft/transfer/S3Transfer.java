@@ -2,6 +2,8 @@ package io.awsft.transfer;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 
 /**
  * 独立的 S3 文件传输入口。请在宿主工作线程调用，所有操作和进度回调均同步执行。
@@ -18,6 +20,13 @@ public final class S3Transfer {
     }
 
     private S3Transfer() {}
+
+    /** 全局文件数、上传文件数和下载文件数各自允许的最大值。 */
+    public static final int MAX_CONCURRENT_FILES = 8;
+    /** 每个任务允许的最大分片请求数。 */
+    public static final int MAX_CONCURRENT_PARTS = 4;
+    /** 所有分片任务合计允许的最大请求名额。 */
+    public static final int MAX_CONCURRENT_REQUESTS = 32;
 
     /** 存储目标与一次临时授权。凭证仅在内存中使用，禁止写入持久化任务或日志。 */
     public static final class Target {
@@ -65,12 +74,12 @@ public final class S3Transfer {
          * @param scope 隔离环境、租户和账号的非敏感标识
          * @param taskId 同一作用域内唯一的任务标识，恢复时保持不变
          * @param partBytes 每片字节数，下载 256 KiB 至 8 MiB，上传和上传核实 5 至 8 MiB，恢复时沿用原片长
-         * @param concurrency 单任务并发数，1 或 2
+         * @param concurrency 单任务请求的分片并发数，1 至 4，还受全局单文件和总请求上限约束
          * @param maxParts 本次最多新传的片数，0 表示传输全部缺片
          */
         public Options(String directory, String scope, String taskId, long partBytes, int concurrency, int maxParts) {
             if (directory == null || !directory.startsWith("/") || !acceptsPartBytes(partBytes, false) ||
-                    concurrency < 1 || concurrency > 2 ||
+                    concurrency < 1 || concurrency > MAX_CONCURRENT_PARTS ||
                     maxParts < 0 || maxParts > 10000) throw invalid();
             this.fields = new byte[][] {utf8(directory, 4095), utf8(scope, 100), utf8(taskId, 255)};
             this.partBytes = partBytes;
@@ -90,6 +99,128 @@ public final class S3Transfer {
         String taskId() { return new String(fields[2], StandardCharsets.UTF_8); }
         int concurrency() { return concurrency; }
         int maxParts() { return maxParts; }
+    }
+
+    /** 空闲时恢复默认预算，最多两个文件、每个文件两片、总计两个请求名额。 */
+    public static void configure() { configure(2, 2, 2); }
+
+    /** 进程内所有分片任务共享的预算。上传和下载的文件数上限均沿用 files。 */
+    public static void configure(int files, int parts, int requests) {
+        nativeConfigure(files, parts, requests);
+    }
+
+    /**
+     * 空闲时设置并发预算。超出范围返回 FT_INVALID，尚有任务实例时返回 FT_BUSY。
+     * 两个方向都受文件总数和请求总名额约束。方向名额已满时，另一方向可以继续执行。
+     * @param files 同时执行的文件总数，1 至 8
+     * @param parts 单个文件的分片并发上限，1 至 4
+     * @param requests 全部文件合计的请求名额，1 至 32
+     * @param uploads 同时上传的文件数上限，1 至 8
+     * @param downloads 同时下载的文件数上限，1 至 8
+     */
+    public static void configure(int files, int parts, int requests, int uploads, int downloads) {
+        nativeConfigureEx(files, parts, requests, uploads, downloads);
+    }
+
+    /** 只读调度快照。reservedRequests 是已分配的名额，实际 HTTP 并发还受待传片数限制。 */
+    public static final class Stats {
+        public final int running, waiting, reservedRequests;
+        private Stats(int[] values) {
+            running = values[0];
+            waiting = values[1];
+            reservedRequests = values[2];
+        }
+    }
+
+    /** 仅查询内存，不执行磁盘操作。不计暂停及尚未排队的任务。 */
+    public static Stats stats() { return new Stats(nativeStats()); }
+
+    /**
+     * 原生任务实例。占有任务标识及写入目标直到 close，暂停或续签期间也不会被其他任务抢占。
+     * 不持有文件和凭证。每轮先 enqueue 和 ready，在获得名额后于工作线程执行 upload 或 download，
+     * 调用退出后 finish。需要自动保存待办和控制暂停、恢复时请使用 ManagedTask。
+     */
+    public static final class Task implements AutoCloseable {
+        private static final int ENQUEUE = 0, WITHDRAW = 1, FINISH = 2, RELEASE = 3;
+        private final Options options;
+        private final long ticket;
+        private final byte[] destination;
+
+        private Task(Options options, byte[][] upload, byte[] destination) {
+            if (options == null || !Options.acceptsPartBytes(options.partBytes, upload != null)) throw invalid();
+            this.options = options;
+            this.destination = destination;
+            ticket = nativeClaim(options.fields, options.concurrency, upload, destination);
+        }
+
+        /** 登记上传，不传入临时授权。跨账号同时写同一对象会被拒绝。 */
+        public static Task claimUpload(Options options, String endpoint, String bucket, String objectKey) {
+            return new Task(options, new byte[][] {utf8(endpoint, 270), utf8(bucket, 63), utf8(objectKey, 1024)}, null);
+        }
+
+        /** 仅从目标中取出端点、桶和对象键，实例不保留 target。 */
+        public static Task claimUpload(Options options, Target target) {
+            if (target == null) throw invalid();
+            return new Task(options, new byte[][] {target.fields[0], target.fields[2], target.fields[3]}, null);
+        }
+
+        /** 登记下载。目标为任务目录下的单个新文件名。 */
+        public static Task claimDownload(Options options, String destination) {
+            return new Task(options, null, utf8(destination, 255));
+        }
+
+        /** 供桥接层关联调用的进程内编号，不能用于重启恢复。 */
+        public long ticket() { return ticket; }
+
+        /** 进入全局队列，同方向保持入队顺序。未获得名额前不占用工作线程。 */
+        public void enqueue() { nativeStep(ticket, ENQUEUE); }
+
+        /** 每轮注册一次。完成回调可在任意线程触发，耗时操作须用 thenApplyAsync 等派发。 */
+        public CompletionStage<Void> ready() {
+            Admission event = new Admission();
+            nativeReady(ticket, event);
+            return event.result;
+        }
+
+        /** 只撤回等待中的本轮，成功后仍持有任务和写入目标。 */
+        public boolean withdraw() { return nativeStep(ticket, WITHDRAW); }
+
+        /** 调用结束后释放名额，后续可以再次入队。 */
+        public void finish() { nativeStep(ticket, FINISH); }
+
+        /** 归还名额、任务和写入目标，已在传输时先等待本轮退出。 */
+        @Override public void close() { nativeStep(ticket, RELEASE); }
+
+        /** 使用本轮名额直接读取已授权的描述符，借用期间由宿主保持有效。 */
+        public Progress upload(Target target, int fd, Listener listener) {
+            if (destination != null) throw invalid();
+            return transfer(UPLOAD, target, fd, null, options, listener, ticket);
+        }
+
+        /** 使用本轮名额下载到登记的目标。 */
+        public Progress download(Target target, Listener listener) {
+            if (destination == null) throw invalid();
+            return transfer(DOWNLOAD, target, -1, destination, options, listener, ticket);
+        }
+
+        /** 关联桥接请求时同时核对任务标识、传输参数和下载目标，避免串用不同任务。 */
+        public boolean matches(Options request, String name) {
+            return request != null && Arrays.deepEquals(request.fields, options.fields)
+                    && request.partBytes == options.partBytes && request.maxParts == options.maxParts
+                    && request.concurrency == options.concurrency
+                    && Arrays.equals(destination, name == null ? null : utf8(name, 255));
+        }
+    }
+
+    private static final class Admission {
+        final CompletableFuture<Void> result = new CompletableFuture<>();
+
+        // JNI 只通知派发结果，避免将真实任务数据送进全局调度器。
+        @SuppressWarnings("unused")
+        private void resolved(boolean ready) {
+            if (ready) result.complete(null);
+            else result.completeExceptionally(new IllegalStateException("FT_CONFLICT"));
+        }
     }
 
     /** 整个小对象请求成功后的字节数、HTTP 状态码和带双引号的 ETag。 */
@@ -189,11 +320,16 @@ public final class S3Transfer {
 
     private static Progress transfer(int operation, Target target, int fd, byte[] destination,
                                      Options options, Listener listener) {
+        return transfer(operation, target, fd, destination, options, listener, 0);
+    }
+
+    private static Progress transfer(int operation, Target target, int fd, byte[] destination,
+                                     Options options, Listener listener, long ticket) {
         if (target == null || options == null) throw invalid();
         boolean upload = operation == UPLOAD || operation == VERIFY;
         if (!Options.acceptsPartBytes(options.partBytes, upload)) throw invalid();
         return nativeParts(operation, target.fields, target.expiration, fd, destination, options.fields,
-                options.partBytes, options.concurrency, options.maxParts, listener);
+                options.partBytes, options.concurrency, options.maxParts, ticket, listener);
     }
 
     private static IllegalStateException invalid() {
@@ -218,5 +354,11 @@ public final class S3Transfer {
                                               boolean download, byte[] expectedETag);
     private static native Progress nativeParts(int operation, byte[][] target, long expiration, int fd,
                                                byte[] destination, byte[][] options, long partBytes,
-                                               int concurrency, int maxParts, Listener listener);
+                                               int concurrency, int maxParts, long ticket, Listener listener);
+    private static native void nativeConfigure(int files, int parts, int requests);
+    private static native void nativeConfigureEx(int files, int parts, int requests, int uploads, int downloads);
+    private static native int[] nativeStats();
+    private static native long nativeClaim(byte[][] options, int concurrency, byte[][] upload, byte[] destination);
+    private static native boolean nativeStep(long ticket, int action);
+    private static native void nativeReady(long ticket, Admission listener);
 }

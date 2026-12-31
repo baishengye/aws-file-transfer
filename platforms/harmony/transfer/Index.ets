@@ -1,8 +1,8 @@
 import certManager from '@ohos.security.certManager';
 import systemDateTime from '@ohos.systemDateTime';
-import native, { TransferSnapshot } from 'libftcore.so';
-import s3, { S3Target, S3Result, SmallObjectProgress, TransferOptions, TransferProgress, TransferProgressEvent } from 'libfts3.so';
-export { TransferSnapshot, S3Target, S3Result, SmallObjectProgress, TransferOptions, TransferProgress, TransferProgressEvent };
+import native, { TransferSnapshot, QueueRecord } from 'libftcore.so';
+import s3, { S3Target, S3Result, SmallObjectProgress, TransferOptions, TransferProgress, TransferProgressEvent, TransferStats } from 'libfts3.so';
+export { TransferSnapshot, QueueRecord, S3Target, S3Result, SmallObjectProgress, TransferOptions, TransferProgress, TransferProgressEvent, TransferStats };
 
 // 只使用系统信任的 CA 目录，调用方无法通过传输参数关闭证书校验。
 function systemCA(): string {
@@ -157,20 +157,25 @@ function copyTarget(target: S3Target): S3Target {
   };
 }
 
-function copyOptions(options: TransferOptions): TransferOptions {
+function validConcurrency(value: number): boolean {
+  return Number.isInteger(value) && value >= 1 && value <= 4;
+}
+
+function copyOptions(options: TransferOptions, ticket?: number): TransferOptions {
   return {
     directory: options.directory,
     scope: options.scope,
     taskId: options.taskId,
     partBytes: options.partBytes,
     concurrency: options.concurrency,
-    maxParts: options.maxParts
+    maxParts: options.maxParts,
+    ticket: ticket ?? options.ticket
   };
 }
 
 /**
- * 使用 new TransferClient() 创建客户端。每个实例最多执行两个任务，所有任务预留的 concurrency 之和不超过 2。
- * 同一目录、scope 和任务 ID 标识同一任务。重复提交或超出并发上限时以 FT_BUSY 拒绝，不排队。
+ * 使用 new TransferClient() 创建客户端。多个客户端与队列共享 TransferScheduler 的并发预算。
+ * 同一目录、scope 和任务 ID 标识同一任务。重复提交以 FT_BUSY 拒绝，名额不足时在原生层排队。
  * 仅支持 maxParts 为 0 的任务，分批传输请使用 ResumableTransfer。调用时复制目标和任务参数。
  * 仅在原生传输返回 FT_EXPIRED 后调用一次 renew，使用新凭证重试一次。续签期间仍占用任务和并发名额。
  * 续签异常以 FT_EXPIRED 拒绝，变更 endpoint、region、bucket 或 objectKey 时以 FT_CHANGED 拒绝。
@@ -242,7 +247,7 @@ export class TransferClient {
     renew: () => Promise<S3Target>, onProgress?: (progress: TransferProgress) => void): Promise<TransferProgress> {
     if (onProgress !== undefined && typeof onProgress !== 'function') throw new Error('FT_INVALID');
     const report = this.observe('upload', onProgress);
-    return this.transfer(target, options, renew, (current: S3Target, saved: TransferOptions) =>
+    return this.transfer(target, options, undefined, renew, (current: S3Target, saved: TransferOptions) =>
       ResumableTransfer.upload(current, fd, saved, (progress: TransferProgress) => report(saved, progress)));
   }
 
@@ -259,7 +264,7 @@ export class TransferClient {
     renew: () => Promise<S3Target>, onProgress?: (progress: TransferProgress) => void): Promise<TransferProgress> {
     if (onProgress !== undefined && typeof onProgress !== 'function') throw new Error('FT_INVALID');
     const report = this.observe('download', onProgress);
-    return this.transfer(target, options, renew, (current: S3Target, saved: TransferOptions) =>
+    return this.transfer(target, options, destination, renew, (current: S3Target, saved: TransferOptions) =>
       ResumableTransfer.download(current, destination, saved, (progress: TransferProgress) => report(saved, progress)));
   }
 
@@ -290,23 +295,13 @@ export class TransferClient {
   private reserve(options: TransferOptions): void {
     // 属性访问器可能同步调用 close。读取调用方的参数后，再次检查实例是否仍然开放。
     this.requireOpen();
-    let slots = options.concurrency;
-    if (options.maxParts !== 0 || (slots !== 1 && slots !== 2)) {
-      throw new Error('FT_INVALID');
-    }
-    for (const task of this.active) {
-      if (task.directory === options.directory && task.scope === options.scope && task.taskId === options.taskId) {
-        throw new Error('FT_BUSY');
-      }
-      slots += task.concurrency;
-    }
-    if (slots > 2) {
-      throw new Error('FT_BUSY');
-    }
+    if (options.maxParts !== 0 || !validConcurrency(options.concurrency)) throw new Error('FT_INVALID');
+    // 实例只记录未结束的调用供 close 等待。去重、方向限制与排队均由同一原生调度器处理。
     this.active.push(options);
   }
 
-  private async transfer(target: S3Target, options: TransferOptions, renew: () => Promise<S3Target>,
+  private async transfer(target: S3Target, options: TransferOptions, destination: string | undefined,
+    renew: () => Promise<S3Target>,
     send: (current: S3Target, saved: TransferOptions) => Promise<TransferProgress>): Promise<TransferProgress> {
     this.requireOpen();
     let original: S3Target;
@@ -321,9 +316,19 @@ export class TransferClient {
       throw new Error('FT_INVALID');
     }
     this.reserve(saved);
+    let owned: number | undefined;
     try {
+      // 内存队列在提交时已经占用任务与目标。直接使用客户端时同样先占用，直到续签和重试完全结束。
+      if (saved.ticket === undefined) {
+        owned = claimTarget(original, saved, destination);
+        TransferScheduler.enqueue(owned);
+      }
+      const ticket = saved.ticket ?? owned;
+      if (ticket === undefined) throw new Error('FT_INTERNAL');
+      await TransferScheduler.ready(ticket);
+      const config = copyOptions(saved, ticket);
       try {
-        return await send(original, saved);
+        return await send(original, config);
       } catch (error) {
         // 原生层收齐同批请求后仅报告一次失败，续签按任务执行，不按分片执行。
         if (!(error instanceof Error)) {
@@ -347,8 +352,9 @@ export class TransferClient {
         throw new Error('FT_CHANGED');
       }
       // 第二次过期直接返回给宿主，等待重试完成再释放名额。
-      return await send(next, saved);
+      return await send(next, config);
     } finally {
+      if (owned !== undefined) TransferScheduler.release(owned);
       this.active.splice(this.active.indexOf(saved), 1);
       if (this.active.length === 0 && this.drained !== undefined) {
         this.drained();
@@ -367,6 +373,62 @@ export class TransferClient {
  * FT_INVALID 或 FT_STORAGE_ERROR 拒绝。
  */
 export class TransferStore {
+  // 多次异步入队需要保留调用顺序。这里只串行化很短的日志事务，网络和等待名额不占用这条链。
+  private static journal: Promise<void> = Promise.resolve();
+
+  /**
+   * 列出重启后可接管的待办标记，不会自动打开文件或访问网络。
+   * @param directory 私有任务目录。
+   * @param scope 任务所属的隔离范围。
+   * @returns 按首次入队顺序排列的列表，包括正在执行或暂停的托管任务。
+   */
+  static queueList(directory: string, scope: string): Promise<QueueRecord[]> {
+    return TransferStore.journal.then(() => native.queueList(directory, scope));
+  }
+
+  /**
+   * 保存待办标记。TransferManager 已自动维护此日志，底层桥接可以单独调用。
+   * @param directory 私有任务目录。
+   * @param scope 任务所属的隔离范围。
+   * @param taskId 稳定的非敏感任务标识。
+   * @param direction upload 或 download。
+   * @param paused 是否暂停。
+   * @returns 持久化后完成。重复添加返回 FT_BUSY。
+   */
+  static queueAdd(directory: string, scope: string, taskId: string, direction: string, paused: boolean): Promise<void> {
+    return TransferStore.writeJournal(() => native.queueAdd(directory, scope, taskId, direction, paused));
+  }
+
+  /**
+   * 更新日志中的暂停标记。已有传输断点时，须另外控制任务的执行意图。
+   * @param directory 私有任务目录。
+   * @param scope 任务所属的隔离范围。
+   * @param taskId 已登记的任务标识。
+   * @param paused 是否暂停。
+   * @returns 持久化后完成。
+   */
+  static queuePause(directory: string, scope: string, taskId: string, paused: boolean): Promise<void> {
+    return TransferStore.writeJournal(() => native.queuePause(directory, scope, taskId, paused));
+  }
+
+  /**
+   * 仅删除待办日志，保留断点和未确认结果。请先关闭该任务的执行者。
+   * @param directory 私有任务目录。
+   * @param scope 任务所属的隔离范围。
+   * @param taskId 要移除的任务标识。
+   * @returns 持久化后完成，可重复移除。
+   */
+  static queueRemove(directory: string, scope: string, taskId: string): Promise<void> {
+    return TransferStore.writeJournal(() => native.queueRemove(directory, scope, taskId));
+  }
+
+  private static writeJournal(action: () => Promise<void>): Promise<void> {
+    const result = TransferStore.journal.then(action);
+    TransferStore.journal = result.catch(() => {});
+    return result;
+  }
+
+
   /**
    * 读取单个任务在查询时的状态，不改变确认标记。
    * @param directory 已存在的应用私有目录绝对路径。
@@ -502,24 +564,29 @@ function measureProgress(listener: (value: TransferQueueProgress) => void): (val
   };
 }
 
+function claimTarget(target: S3Target, options: TransferOptions, destination?: string): number {
+  return destination === undefined
+    ? TransferScheduler.claimUpload(options, target.endpoint, target.bucket, target.objectKey)
+    : TransferScheduler.claimDownload(options, destination);
+}
+
 interface QueueEntry {
   options: TransferOptions;
-  start: () => Promise<TransferProgress>;
-  resolve: (value: TransferProgress) => void;
-  reject: (error: Error) => void;
+  ticket: number;
+  reason?: string;
+  result?: Promise<TransferProgress>;
 }
 
 /**
  * 使用 new TransferQueue() 创建内存队列。每个队列独享一个 TransferClient，按入队顺序启动任务。
- * 按 concurrency 占用 1 或 2 个名额，总计最多 2 个。队首需要两个名额时，后续任务不能插队。
+ * 名额与其他实例共享，由 TransferScheduler 统一分配。某个方向已满时，另一方向仍可利用剩余名额。
  * 每个任务以目录、scope 和任务 ID 去重。重复排队或重复运行时以 FT_BUSY 拒绝。
  * 等待中的任务不写入数据库，进程退出后由宿主重新提交。已经开始的任务使用原有持久化断点。
  * 进度回调包含平均速度和预计剩余时间，成功仍以 completed 为准。
  */
 export class TransferQueue {
   private readonly client: TransferClient = new TransferClient();
-  private readonly waiting: QueueEntry[] = [];
-  private readonly active: TransferOptions[] = [];
+  private readonly entries: QueueEntry[] = [];
   private scans: number = 0;
   private closing?: Promise<void>;
   private drained?: () => void;
@@ -535,7 +602,7 @@ export class TransferQueue {
    */
   upload(target: S3Target, fd: number, options: TransferOptions,
     renew: () => Promise<S3Target>, onProgress?: (progress: TransferQueueProgress) => void): Promise<TransferProgress> {
-    return this.enqueue(target, options, renew, onProgress, (saved: S3Target, config: TransferOptions) =>
+    return this.enqueue(target, options, undefined, renew, onProgress, (saved: S3Target, config: TransferOptions) =>
       this.client.upload(saved, fd, config, renew, onProgress === undefined ? undefined : measureProgress(onProgress)));
   }
 
@@ -550,7 +617,7 @@ export class TransferQueue {
    */
   download(target: S3Target, destination: string, options: TransferOptions,
     renew: () => Promise<S3Target>, onProgress?: (progress: TransferQueueProgress) => void): Promise<TransferProgress> {
-    return this.enqueue(target, options, renew, onProgress, (saved: S3Target, config: TransferOptions) =>
+    return this.enqueue(target, options, destination, renew, onProgress, (saved: S3Target, config: TransferOptions) =>
       this.client.download(saved, destination, config, renew,
         onProgress === undefined ? undefined : measureProgress(onProgress)));
   }
@@ -564,12 +631,12 @@ export class TransferQueue {
    */
   async cancelQueued(directory: string, scope: string, taskId: string): Promise<boolean> {
     this.requireOpen();
-    const index = this.waiting.findIndex((entry: QueueEntry) =>
+    const match = this.entries.find((entry: QueueEntry) =>
       entry.options.directory === directory && entry.options.scope === scope && entry.options.taskId === taskId);
-    if (index < 0) return false;
-    const removed = this.waiting.splice(index, 1)[0];
-    removed.reject(new Error('FT_CANCELED'));
-    this.dispatch();
+    if (!match || !TransferScheduler.withdraw(match.ticket)) return false;
+    match.reason = 'FT_CANCELED';
+    // 等待原生就绪通知退出并释放实例，保证返回时可重新提交相同任务。
+    if (match.result) await match.result.catch(() => {});
     return true;
   }
 
@@ -615,14 +682,17 @@ export class TransferQueue {
         this.drained = () => resolve();
         this.signalDrain();
       }));
-      for (const entry of this.waiting) entry.reject(new Error('FT_CLOSED'));
-      this.waiting.length = 0;
+      // 撤回队首会立即唤醒后面的轻量任务。从队尾撤回，防止关闭时给本队列新任务分配名额。
+      for (let i = this.entries.length - 1; i >= 0; --i) {
+        const entry = this.entries[i];
+        if (TransferScheduler.withdraw(entry.ticket)) entry.reason = 'FT_CLOSED';
+      }
     }
     return this.closing;
   }
 
   private signalDrain(): void {
-    if (this.drained !== undefined && this.active.length === 0 && this.scans === 0) {
+    if (this.drained !== undefined && this.entries.length === 0 && this.scans === 0) {
       this.drained();
       this.drained = undefined;
     }
@@ -635,59 +705,403 @@ export class TransferQueue {
   private contains(directory: string, scope: string, taskId: string): boolean {
     const same = (item: TransferOptions): boolean =>
       item.directory === directory && item.scope === scope && item.taskId === taskId;
-    return this.active.some(same) || this.waiting.some((entry: QueueEntry) => same(entry.options));
+    return this.entries.some((entry: QueueEntry) => same(entry.options));
   }
 
-  private enqueue(target: S3Target, options: TransferOptions, renew: () => Promise<S3Target>,
-    onProgress: ((progress: TransferQueueProgress) => void) | undefined,
+  private enqueue(target: S3Target, options: TransferOptions, destination: string | undefined,
+    renew: () => Promise<S3Target>, onProgress: ((progress: TransferQueueProgress) => void) | undefined,
     start: (saved: S3Target, config: TransferOptions) => Promise<TransferProgress>): Promise<TransferProgress> {
-    const pending = new Promise<TransferProgress>((resolve, reject) => {
-      this.requireOpen();
-      let saved: S3Target;
-      let config: TransferOptions;
-      try {
-        saved = copyTarget(target);
-        config = copyOptions(options);
-      } catch {
-        throw new Error('FT_INVALID');
-      }
-      // 读取宿主属性时可能发生同步重入，入队前再次检查关闭状态。
-      this.requireOpen();
-      if (typeof renew !== 'function' || (onProgress !== undefined && typeof onProgress !== 'function') ||
-        config.maxParts !== 0 || (config.concurrency !== 1 && config.concurrency !== 2)) {
-        throw new Error('FT_INVALID');
-      }
-      if (this.contains(config.directory, config.scope, config.taskId)) throw new Error('FT_BUSY');
-      const entry: QueueEntry = { options: config, start: () => start(saved, config), resolve, reject };
-      this.waiting.push(entry);
-      this.dispatch();
-    });
-    // 批量关闭或撤回时宿主可能仍在等待前一个任务。保留原 Promise 的拒绝语义，同时避免未处理的拒绝。
+    const pending = this.run(target, options, destination, renew, onProgress, start);
+    // 批量关闭时宿主可能仍在等待前一个任务，保留原 Promise 的拒绝语义。
     pending.catch(() => {});
     return pending;
   }
 
-  private dispatch(): void {
-    while (this.closing === undefined && this.waiting.length > 0) {
-      const next = this.waiting[0];
-      let slots = next.options.concurrency;
-      for (const running of this.active) slots += running.concurrency;
-      if (slots > 2) return;
-      this.waiting.shift();
-      this.active.push(next.options);
-      this.run(next);
+  private async run(target: S3Target, options: TransferOptions, destination: string | undefined,
+    renew: () => Promise<S3Target>, onProgress: ((progress: TransferQueueProgress) => void) | undefined,
+    start: (saved: S3Target, config: TransferOptions) => Promise<TransferProgress>): Promise<TransferProgress> {
+    this.requireOpen();
+    let saved: S3Target;
+    let config: TransferOptions;
+    try {
+      saved = copyTarget(target);
+      config = copyOptions(options);
+    } catch {
+      throw new Error('FT_INVALID');
+    }
+    this.requireOpen();
+    if (typeof renew !== 'function' || (onProgress !== undefined && typeof onProgress !== 'function') ||
+      config.maxParts !== 0 || config.ticket !== undefined || !validConcurrency(config.concurrency)) {
+      throw new Error('FT_INVALID');
+    }
+    const ticket = claimTarget(saved, config, destination);
+    const entry: QueueEntry = { options: config, ticket: ticket };
+    this.entries.push(entry);
+    try {
+      TransferScheduler.enqueue(ticket);
+      entry.result = start(saved, copyOptions(config, ticket));
+      return await entry.result;
+    } catch (error) {
+      if (entry.reason !== undefined) throw new Error(entry.reason);
+      throw error instanceof Error ? error : new Error('FT_INTERNAL');
+    } finally {
+      this.entries.splice(this.entries.indexOf(entry), 1);
+      TransferScheduler.release(ticket);
+      this.signalDrain();
+    }
+  }
+}
+
+/**
+ * 进程级原生调度器。所有分片任务、队列和桥接实例共享限制。常规使用只需 configure 和 stats，
+ * 需要自行管理工作线程或跨语言控制时，按 claim、enqueue、ready、执行、finish、release 的顺序使用。
+ */
+export class TransferScheduler {
+  /**
+   * 在创建任务前配置并发预算。仍有任务实例时返回 FT_BUSY。
+   * @param files 同时执行的文件数上限，1 至 8，默认 2。
+   * @param parts 每个文件的分片并发上限，1 至 4，默认 2。
+   * @param requests 全进程分片名额上限，1 至 32，默认 2。
+   * @param uploads 同时上传的文件数上限，1 至 8，省略时沿用 files。
+   * @param downloads 同时下载的文件数上限，1 至 8，省略时沿用 files。
+   */
+  static configure(files: number = 2, parts: number = 2, requests: number = 2,
+    uploads: number = files, downloads: number = files): void {
+    s3.configure(files, parts, requests, uploads, downloads);
+  }
+
+  /**
+   * 获取同一时刻的全局调度统计。
+   * @returns 运行数、等待数及分片名额占用。
+   */
+  static stats(): TransferStats {
+    return s3.stats();
+  }
+
+  /**
+   * 占用任务和远端写入目标，直至调用 release。不同 scope 也不能同时写同一对象。
+   * @param options 传输参数，不含 ticket。
+   * @param endpoint 远端地址。
+   * @param bucket 存储桶。
+   * @param objectKey 目标对象原始键。
+   * @returns 仅在本进程有效的实例编号。任务重复返回 FT_BUSY，写目标冲突返回 FT_CONFLICT。
+   */
+  static claimUpload(options: TransferOptions, endpoint: string, bucket: string, objectKey: string): number {
+    return s3.claim(options, 'upload', endpoint, bucket, objectKey);
+  }
+
+  /**
+   * 占用任务和本地写入目标，直至调用 release。
+   * @param options 传输参数，不含 ticket。
+   * @param destination 任务目录内的单个文件名。
+   * @returns 仅在本进程有效的实例编号。
+   */
+  static claimDownload(options: TransferOptions, destination: string): number {
+    return s3.claim(options, 'download', destination);
+  }
+
+  /**
+   * 申请全局文件、方向与分片名额。同方向按入队顺序分配。
+   * @param ticket 已创建的实例编号。
+   */
+  static enqueue(ticket: number): void {
+    s3.enqueue(ticket);
+  }
+
+  /**
+   * 每轮入队后调用一次，不会占用传输线程。
+   * @param ticket 已入队的实例编号。
+   * @returns 获准后完成，随后在 ResumableTransfer 的 options 中传入同一 ticket。
+   */
+  static ready(ticket: number): Promise<void> {
+    return s3.ready(ticket);
+  }
+
+  /**
+   * 仅撤回仍在等待的申请，实例与目标保留。
+   * @param ticket 已入队的实例编号。
+   * @returns 撤回成功返回 true。已执行的任务需要通过任务库控制。
+   */
+  static withdraw(ticket: number): boolean {
+    return s3.withdraw(ticket);
+  }
+
+  /**
+   * 本轮传输退出后归还名额，保留任务与写入目标。
+   * @param ticket 实例编号。
+   */
+  static finish(ticket: number): void {
+    s3.finish(ticket);
+  }
+
+  /**
+   * 销毁实例，释放名额和写入目标。必须等待原生网络调用退出。
+   * @param ticket 实例编号。
+   */
+  static release(ticket: number): void {
+    s3.release(ticket);
+  }
+}
+
+/** 一次托管任务的生命周期。每个控制命令独立完成，暂停不会结束 result。 */
+export interface ManagedTask {
+  /** 待办日志已经落盘，任务已入队或恢复为暂停。 */
+  readonly ready: Promise<void>;
+  /** 最终传输结果。取消、关闭未执行任务分别以 FT_CANCELED、FT_CLOSED 拒绝。 */
+  readonly result: Promise<TransferProgress>;
+  /** 暂停等待或在途任务，保留已确认的断点和写入目标。 */
+  readonly pause: () => Promise<void>;
+  /** 以原参数重新排队。 */
+  readonly resume: () => Promise<void>;
+  /** 终止任务，清理未完成的分片和待办标记。 */
+  readonly cancel: () => Promise<void>;
+  /** 撤回未执行的申请并保留日志，已经获准的任务等待传输结束。 */
+  readonly close: () => Promise<void>;
+}
+
+/**
+ * 内置等待队列与任务句柄。宿主负责提供可用授权以及原始文件。日志不保存凭证或文件内容。
+ * 调用失败后用 list 查看待办记录，重新提供与原任务一致的参数并传入 restore 为 true。
+ */
+export class TransferManager {
+  /**
+   * 创建或接管一个分片上传。
+   * @param target 目标及有效的临时授权。
+   * @param fd 原始文件描述符，排队和暂停期间均需保持打开，直到 result 结束。
+   * @param options 任务参数，maxParts 为 0，不传 ticket。
+   * @param onProgress 可选进度回调。
+   * @param restore 是否接管 list 中的任务。
+   * @returns 可暂停、恢复、取消和关闭的实例。
+   */
+  static upload(target: S3Target, fd: number, options: TransferOptions,
+    onProgress?: (progress: TransferProgress) => void, restore: boolean = false): ManagedTask {
+    return new ManagedSession(options).open(target, fd, undefined, onProgress, restore);
+  }
+
+  /**
+   * 创建或接管一个分段下载。
+   * @param target 目标及有效的临时授权。
+   * @param destination 私有任务目录内的单个目标文件名。
+   * @param options 任务参数，maxParts 为 0，不传 ticket。
+   * @param onProgress 可选进度回调。
+   * @param restore 是否接管 list 中的任务。
+   * @returns 可暂停、恢复、取消和关闭的实例。
+   */
+  static download(target: S3Target, destination: string, options: TransferOptions,
+    onProgress?: (progress: TransferProgress) => void, restore: boolean = false): ManagedTask {
+    if (typeof destination !== 'string') throw new Error('FT_INVALID');
+    return new ManagedSession(options).open(target, -1, destination, onProgress, restore);
+  }
+
+  /**
+   * 查询当前待办日志，包括未开始的等待任务。
+   * @param directory 私有任务目录。
+   * @param scope 任务所属隔离范围。
+   * @returns 按首次入队顺序列出任务，不自动发起请求。
+   */
+  static list(directory: string, scope: string): Promise<QueueRecord[]> {
+    return TransferStore.queueList(directory, scope);
+  }
+}
+
+// 控制命令只等待前一条命令。网络调用不在同一个 Promise 链上，否则传输中无法暂停。
+class ManagedSession {
+  private readonly options: TransferOptions;
+  private ticket: number = 0;
+  private paused: boolean = false;
+  private stored: boolean = false;
+  private closing: boolean = false;
+  private target?: S3Target;
+  private fd: number = -1;
+  private destination?: string;
+  private progress?: (value: TransferProgress) => void;
+  private current?: Promise<TransferProgress>;
+  private first?: Promise<void>;
+  private tail: Promise<void> = Promise.resolve();
+  private resolve?: (result: TransferProgress) => void;
+  private reject?: (error: Error) => void;
+  private readonly result: Promise<TransferProgress> = new Promise<TransferProgress>((resolve, reject) => {
+    this.resolve = resolve;
+    this.reject = reject;
+  });
+
+  constructor(options: TransferOptions) {
+    this.options = copyOptions(options);
+    if (this.options.maxParts !== 0 || !validConcurrency(this.options.concurrency) || options.ticket !== undefined) throw new Error('FT_INVALID');
+  }
+
+  open(target: S3Target, fd: number, destination: string | undefined,
+    progress: ((value: TransferProgress) => void) | undefined, restore: boolean): ManagedTask {
+    if (typeof restore !== 'boolean' || (progress !== undefined && typeof progress !== 'function') ||
+      (destination === undefined && (!Number.isInteger(fd) || fd < 0))) throw new Error('FT_INVALID');
+    this.target = copyTarget(target);
+    this.fd = fd;
+    this.destination = destination;
+    this.progress = progress;
+    this.result.catch(() => {});
+    const ready = this.register(restore).catch((error: Error) => {
+      this.end(error);
+      throw error;
+    });
+    this.tail = ready.catch(() => {});
+    return {
+      ready: ready, result: this.result,
+      pause: () => this.serial(() => this.stop(false)),
+      resume: () => this.serial(() => this.restart()),
+      cancel: () => this.serial(() => this.stop(true)),
+      close: () => this.close()
+    };
+  }
+
+  private serial(action: () => Promise<void>): Promise<void> {
+    const command = this.tail.then(action);
+    this.tail = command.catch(() => {});
+    return command;
+  }
+
+  private async register(restore: boolean): Promise<void> {
+    const o = this.options;
+    const t = this.target;
+    if (!t) throw new Error('FT_CLOSED');
+    const direction = this.destination === undefined ? 'upload' : 'download';
+    this.ticket = this.destination === undefined
+      ? TransferScheduler.claimUpload(o, t.endpoint, t.bucket, t.objectKey)
+      : TransferScheduler.claimDownload(o, this.destination);
+    if (!restore) {
+      await TransferStore.queueAdd(o.directory, o.scope, o.taskId, direction, false);
+    } else {
+      const rows = await TransferStore.queueList(o.directory, o.scope);
+      const row = rows.find((item: QueueRecord) => item.taskId === o.taskId);
+      if (!row) throw new Error('FT_NOT_FOUND');
+      if (row.direction !== direction) throw new Error('FT_CONFLICT');
+      this.paused = row.paused;
+      try {
+        const state = await TransferStore.get(o.directory, o.scope, o.taskId);
+        if (state.direction !== direction || state.intent === 'cancel' || state.phase === 'succeeded') {
+          throw new Error('FT_CONFLICT');
+        }
+        if (state.direction === 'upload' && state.phase === 'finalizing') throw new Error('FT_UNCERTAIN');
+        this.stored = true;
+        this.paused = this.paused || state.intent === 'pause';
+      } catch (error) {
+        // 排队期间进程退出时，可能只有等待日志，还未建立断点。
+        if ((error as Error).message !== 'FT_NOT_FOUND') throw error as Error;
+      }
+      if (this.paused && !row.paused) await TransferStore.queuePause(o.directory, o.scope, o.taskId, true);
+    }
+    if (!this.paused) this.start();
+  }
+
+  private start(): void {
+    const o = this.options;
+    TransferScheduler.enqueue(this.ticket);
+    let signal: () => void = () => {};
+    this.first = new Promise<void>((resolve) => { signal = () => resolve(); });
+    const attempt = this.execute(signal);
+    this.current = attempt;
+    attempt.then(signal, signal);
+    // 旧执行轮次的完成回调可能晚于恢复命令。只允许当前轮次结束这个任务。
+    attempt.then((value: TransferProgress) => this.serial(async () => {
+      if (this.current !== attempt) return;
+      try {
+        await TransferStore.queueRemove(o.directory, o.scope, o.taskId);
+        this.end(undefined, value);
+      } catch (error) {
+        this.end(error as Error);
+      }
+    }), (error: Error) => this.serial(async () => {
+      if (this.current === attempt) this.end(error);
+    }));
+  }
+
+  private async execute(signal: () => void): Promise<TransferProgress> {
+    try {
+      await TransferScheduler.ready(this.ticket);
+      const target = this.target;
+      if (!target) throw new Error('FT_CLOSED');
+      const o = this.options;
+      const config: TransferOptions = {
+        directory: o.directory, scope: o.scope, taskId: o.taskId, partBytes: o.partBytes,
+        concurrency: o.concurrency, maxParts: 0, ticket: this.ticket
+      };
+      const report = (value: TransferProgress): void => {
+        this.stored = true;
+        signal();
+        if (this.progress !== undefined) this.progress(value);
+      };
+      if (this.destination === undefined) return await ResumableTransfer.upload(target, this.fd, config, report);
+      return await ResumableTransfer.download(target, this.destination, config, report);
+    } finally {
+      TransferScheduler.finish(this.ticket);
     }
   }
 
-  private async run(entry: QueueEntry): Promise<void> {
-    try {
-      entry.resolve(await entry.start());
-    } catch (error) {
-      entry.reject(error instanceof Error ? error : new Error('FT_INTERNAL'));
-    } finally {
-      this.active.splice(this.active.indexOf(entry.options), 1);
-      this.dispatch();
-      this.signalDrain();
+  private async stop(cancel: boolean): Promise<void> {
+    const o = this.options;
+    const target = this.target;
+    if (!target || this.closing) throw new Error('FT_CLOSED');
+    const pending = this.current;
+    const withdrawn = pending !== undefined && TransferScheduler.withdraw(this.ticket);
+    if (this.stored || (pending && !withdrawn)) {
+      const control = cancel ? TransferStore.cancel : TransferStore.pause;
+      try {
+        await control(o.directory, o.scope, o.taskId);
+      } catch (error) {
+        if (withdrawn) this.end(error as Error);
+        if (withdrawn || !pending || (error as Error).message !== 'FT_NOT_FOUND') throw error as Error;
+        // 已获准但还在计算指纹。等待第一个断点或调用结束后重试一次，不轮询数据库。
+        await this.first;
+        await control(o.directory, o.scope, o.taskId);
+      }
+      this.stored = true;
     }
+    this.current = undefined;
+    if (pending) await pending.catch(() => {});
+    this.paused = true;
+    if (!cancel) {
+      await TransferStore.queuePause(o.directory, o.scope, o.taskId, true);
+      return;
+    }
+    try {
+      if (this.stored) await ResumableTransfer.cleanup(target, o);
+      await TransferStore.queueRemove(o.directory, o.scope, o.taskId);
+    } catch (error) {
+      this.end(error as Error);
+      throw error as Error;
+    }
+    this.end(new Error('FT_CANCELED'));
+  }
+
+  private async restart(): Promise<void> {
+    if (!this.target || this.closing) throw new Error('FT_CLOSED');
+    if (!this.paused) return;
+    const o = this.options;
+    if (this.stored) await TransferStore.resume(o.directory, o.scope, o.taskId);
+    await TransferStore.queuePause(o.directory, o.scope, o.taskId, false);
+    this.start();
+    this.paused = false;
+  }
+
+  private close(): Promise<void> {
+    return this.serial(async () => {
+      if (!this.target || this.closing) return;
+      this.closing = true;
+      const pending = this.current;
+      if (pending && !TransferScheduler.withdraw(this.ticket)) return;
+      this.current = undefined;
+      if (pending) await pending.catch(() => {});
+      this.end(new Error('FT_CLOSED'));
+    }).then(() => this.result.then(() => {}, () => {}));
+  }
+
+  private end(error?: Error, value?: TransferProgress): void {
+    this.current = undefined;
+    this.target = undefined;
+    this.progress = undefined;
+    this.fd = -1;
+    if (this.ticket) TransferScheduler.release(this.ticket);
+    this.ticket = 0;
+    if (value && this.resolve) this.resolve(value);
+    else if (error && this.reject) this.reject(error);
   }
 }
