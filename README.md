@@ -13,6 +13,7 @@
 - [独立 HAR 预览版和接入示例](platforms/harmony/README.md)
 - [共享任务库 C 接口](include/file_transfer.h)、[分片传输 C 接口](include/file_transfer_multipart.h)和[小对象 C 接口](include/file_transfer_s3.h)
 - [阶段计划和验收标准](docs/delivery-plan.md)
+- [传输接口拆分与桌面 SDK 计划（Windows、macOS、Linux、Electron 43+，待启动）](docs/desktop-plan.md)
 - [HarmonyOS 实测记录](docs/harmony-results.md)
 - [手机诊断应用、签名和复测步骤](examples/harmony-probe/README.md)
 - [Git 仓库和发布策略](docs/repository-strategy.md)
