@@ -44,13 +44,14 @@
     }
   },
   "patchSha256": {
-    "limit.cmake": "d4f7cb05823c0100f2d866650f89d8e355a6b28fc18aa8e56eca2f9051125486",
-    "response_limit.inc": "f201f39e2846c361f116ec99301421bb77884e4839b714f32e782fab277e54ee"
+    "limit.cmake": "1b59905460fb8f90759ea6175c7fadc0235b6970310e8c3849255e88246af0b4",
+    "response_limit.inc": "f201f39e2846c361f116ec99301421bb77884e4839b714f32e782fab277e54ee",
+    "transfer_progress.inc": "55c13a12a3279ee22047c993d561c64c4a7eca05df77ac72afd9972537aa1060"
   },
   "sha256": {
-    "AWSFTDependencies.xcframework/Info.plist": "9fb7fc7cd3480729ac7819e6ef80c8927e49685cade1748dd7efa94c13bd5878",
-    "AWSFTDependencies.xcframework/ios-arm64/libAWSFTDependencies.a": "4c6ed5fa4bcd90a2e9caff122e8adc43ca6f9ae2f4e68dd10b510a21a0058035",
-    "AWSFTDependencies.xcframework/ios-arm64-simulator/libAWSFTDependencies.a": "b33d8fed6ad338de0043492c705a68afcbdb40bcd56fbd0fc967717714566cd0",
+    "AWSFTDependencies.xcframework/Info.plist": "ee549e6faa0b297c55f6c07dc165e86cc34630e1bac0145ad7ce7d3b6882a50f",
+    "AWSFTDependencies.xcframework/ios-arm64/libAWSFTDependencies.a": "8460720b9b885d14116c53cc261461d71cfc5df5c273f435b0e469fc07db6546",
+    "AWSFTDependencies.xcframework/ios-arm64-simulator/libAWSFTDependencies.a": "a8a9fdd2106fbafd2bb50ad162a5e4bd2d6df7678fe4a514e204642d7929956e",
     "Headers/aws/auth/auth.h": "5cf4340d41686a2ef6ca2049e4447223de476ecf4ad32af7ae7ade7677bc1f05",
     "Headers/aws/auth/aws_imds_client.h": "469960ce1ecfaf4b5eb8e5d1d64dc373fef1a61c1780e43f7571bf3ce8456909",
     "Headers/aws/auth/credentials.h": "4c031c8d3e1c68583abb5f4f3e2fc25d81eb905f60dd32fbc3dd87d13c959a17",
@@ -305,6 +306,6 @@
     "Headers/aws/testing/stream_tester.h": "cb4430d0c6e0459dac9f53a3ec7643694daac8be62c0789221f5367e24849bfd",
     "Headers/aws/testing/tcp_client.h": "c81b16e4f0895e31242ba7975e746c62b3b705bd09e351f8f24386720e581b57",
     "Headers/sqlite3.h": "abd1514e0351f79393d1be882830afdb40a8099e8257f311f0bfdf8486f11bea",
-    "THIRD-PARTY-NOTICES.txt": "7408b5039317c28fa5049427d841645a4abed04ba2fd945f42699819495aecca"
+    "THIRD-PARTY-NOTICES.txt": "5c167a6ebaf8913b1f47441a76e0b8a1a1704cd125969727604099a8394d833b"
   }
 }

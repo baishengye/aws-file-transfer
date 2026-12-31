@@ -46,7 +46,7 @@ static get(target: S3Target, fd: number, expectedETag: string,
 
 ### [ResumableTransfer](../platforms/harmony/transfer/Index.ets#L79)
 
-在应用私有目录内保存分片断点。继续同一任务时沿用原目录、scope、任务 ID、目标对象和分片大小。非空对象最多分为 10000 片。零字节对象请使用 SmallObjectTransfer。当 completed 为 false 时，再次调用相同方法可继续传输。临时凭证过期后由宿主提供新凭证。任务完成后可通过 TransferStore.pending 查询，宿主保存业务结果后调用 TransferStore.acknowledge 确认。可选的 onProgress 在 ArkTS 线程依次报告恢复起点、已确认片和最终成功。慢消费者可能合并中间通知。只有 completed 为 true 才表示合并或发布已成功。以 Promise 拒绝判断失败，不会通过回调传递凭证或文件内容。任务占用时 Promise 以 FT_BUSY 拒绝。收到 FT_UNCERTAIN 时应先核实传输结果，避免重复提交。
+在应用私有目录内保存分片断点。继续同一任务时沿用原目录、scope、任务 ID、目标对象和分片大小。非空对象最多分为 10000 片。零字节对象请使用 SmallObjectTransfer。当 completed 为 false 时，再次调用相同方法可继续传输。临时凭证过期后由宿主提供新凭证。任务完成后可通过 TransferStore.pending 查询，宿主保存业务结果后调用 TransferStore.acknowledge 确认。可选的 onProgress 在 ArkTS 线程依次报告恢复起点、分片内进度、已确认片和最终成功。慢消费者可能合并中间通知。只有 completed 为 true 才表示合并或发布已成功。以 Promise 拒绝判断失败，不会通过回调传递凭证或文件内容。任务占用时 Promise 以 FT_BUSY 拒绝。收到 FT_UNCERTAIN 时应先核实传输结果，避免重复提交。
 
 #### ResumableTransfer.upload
 
@@ -60,7 +60,7 @@ static upload(target: S3Target, fd: number, options: TransferOptions,
 - `target`　目标对象及允许发起分片上传、列片、传片和合并的临时凭证。
 - `fd`　可读且支持按偏移读取的源文件描述符。原生桥在入队前复制 fd，宿主负责关闭原描述符，直到任务完成前应保持源内容不变。
 - `options`　持久化任务标识、分片大小、并发数及本次调用的片数上限。
-- `onProgress`　可选回调。按已提交的回执计数。同步异常不改变传输结果，Promise 结束后不再调用。
+- `onProgress`　可选回调。transferredBytes 含在途字节，confirmedBytes 只含已确认的分片。同步异常不改变传输结果，Promise 结束后不再调用。
 
 **返回值**　Promise 返回本次调用结束时的进度。已过期的凭证会导致 FT_EXPIRED，源文件变化会导致 FT_CHANGED。
 
@@ -90,7 +90,7 @@ static download(target: S3Target, destination: string, options: TransferOptions,
 - `target`　目标对象及允许查询元数据和分段读取的临时凭证。
 - `destination`　尚不存在的单个文件名，最多 255 个 UTF-8 字节。不能含路径分隔符或控制字符，不能为单点、双点或以 .ft- 开头。续传时使用原文件名。
 - `options`　持久化任务标识、分片大小、并发数及本次调用的片数上限。
-- `onProgress`　可选回调。按已提交的回执计数。同步异常不改变传输结果，Promise 结束后不再调用。
+- `onProgress`　可选回调。transferredBytes 含在途字节，confirmedBytes 只含已确认的分片。同步异常不改变传输结果，Promise 结束后不再调用。
 
 **返回值**　Promise 返回本次调用结束时的进度。对象版本变化时以 FT_CHANGED 拒绝，目标已存在时以FT_CONFLICT 拒绝，参数不合法时以 FT_INVALID 拒绝。
 
@@ -117,7 +117,7 @@ static cleanup(target: S3Target, options: TransferOptions): Promise<void>
 subscribe(listener: (event: TransferProgressEvent) => void): () => void
 ```
 
-订阅本实例的上传和下载进度，包含任务 ID、scope、方向及已确认字节数。
+订阅本实例的上传和下载进度，包含任务 ID、scope、方向、实时传输量及已确认字节数。
 
 - `listener`　在 ArkTS 线程接收新进度。同步异常不影响其他订阅或任务。
 
@@ -136,7 +136,7 @@ async upload(target: S3Target, fd: number, options: TransferOptions,
 - `fd`　可按偏移读取的源文件描述符。重试会再次使用原描述符，宿主必须等 Promise 完成后再关闭，且在整个传输期间保持文件内容不变。
 - `options`　任务标识和调度参数。maxParts 必须为 0，否则以 FT_INVALID 拒绝。
 - `renew`　返回同一存储目标及新临时凭证的异步回调。回调内请勿等待此实例关闭。
-- `onProgress`　可选的单任务回调。只报告已确认进度，续签时不会重复通知相同起点。
+- `onProgress`　可选的单任务回调。包含在途进度，续签时不会重复通知相同起点。
 
 **返回值**　Promise 返回最后一次原生调用的进度。客户端已关闭或关闭后无法继续续签、重试时以 FT_CLOSED 拒绝。
 
@@ -153,7 +153,7 @@ async download(target: S3Target, destination: string, options: TransferOptions,
 - `destination`　任务目录下尚不存在的单个文件名，续传时使用原文件名。
 - `options`　任务标识和调度参数。maxParts 必须为 0，否则以 FT_INVALID 拒绝。
 - `renew`　返回同一存储目标及新临时凭证的异步回调。回调内请勿等待此实例关闭。
-- `onProgress`　可选的单任务回调。只报告已确认进度，续签时不会重复通知相同起点。
+- `onProgress`　可选的单任务回调。包含在途进度，续签时不会重复通知相同起点。
 
 **返回值**　Promise 返回最后一次原生调用的进度。客户端已关闭或关闭后无法继续续签、重试时以 FT_CLOSED 拒绝。
 
@@ -167,7 +167,7 @@ close(): Promise<void>
 
 **返回值**　所有在途调用结束后 Promise 完成。重复调用返回同一个 Promise，已关闭的实例不能重新打开。
 
-### [TransferStore](../platforms/harmony/transfer/Index.ets#L357)
+### [TransferStore](../platforms/harmony/transfer/Index.ets#L361)
 
 查询和控制应用私有目录中的持久化任务，确认宿主已处理的成功结果。仅可更改活动任务的执行意图，重复设置同一意图不会重置进度。正在合并上传、发布下载文件或已成功的任务若收到暂停、恢复或取消请求，Promise 将以 FT_CONFLICT 拒绝。同一任务始终使用创建时的目录和 scope。scope 为非空稳定标识，最多 100 个 UTF-8 字节，应区分环境、租户和账号，不得包含凭证。参数无效或存储操作失败时 Promise 分别以FT_INVALID 或 FT_STORAGE_ERROR 拒绝。
 
@@ -267,7 +267,7 @@ static acknowledge(directory: string, scope: string, taskId: string): Promise<vo
 
 **返回值**　确认成功后 Promise 完成且无返回值，任务不存在或尚未成功时以 FT_CONFLICT 拒绝。
 
-### [TransferQueue](../platforms/harmony/transfer/Index.ets#L505)
+### [TransferQueue](../platforms/harmony/transfer/Index.ets#L512)
 
 使用 new TransferQueue() 创建内存队列。每个队列独享一个 TransferClient，按入队顺序启动任务。按 concurrency 占用 1 或 2 个名额，总计最多 2 个。队首需要两个名额时，后续任务不能插队。每个任务以目录、scope 和任务 ID 去重。重复排队或重复运行时以 FT_BUSY 拒绝。等待中的任务不写入数据库，进程退出后由宿主重新提交。已经开始的任务使用原有持久化断点。进度回调包含平均速度和预计剩余时间，成功仍以 completed 为准。
 
@@ -342,9 +342,9 @@ close(): Promise<void>
 
 **返回值**　在途调用和任务查询结束后完成。重复关闭返回相同的 Promise。
 
-### [TransferQueueProgress](../platforms/harmony/transfer/Index.ets#L447)
+### [TransferQueueProgress](../platforms/harmony/transfer/Index.ets#L451)
 
-排队任务的进度。继承 TransferProgress 全部字段，仅统计本轮新增的已确认字节。
+排队任务的进度。按本轮新增的传输字节估算速度，包含在途字节。
 
 继承 `TransferProgress` 的全部字段，并增加下列属性。
 
@@ -419,19 +419,20 @@ close(): Promise<void>
 
 ### [TransferProgress](../platforms/harmony/transfer/src/main/cpp/types/libfts3/Index.d.ts#L57)
 
-本次分片传输结束时的进度。两个字节数字段用十进制字符串保留 64 位整数精度。
+分片传输进度。字节数以十进制字符串保留 64 位整数精度。
 
 | 属性 | 类型 | 说明 |
 | --- | --- | --- |
 | `totalBytes` | `string` | 任务的总字节数。 |
-| `confirmedBytes` | `string` | 截至本次调用结束，所有已确认分片的字节数之和。 |
+| `transferredBytes` | `string` | 当前已确认字节与在途字节总和。用于界面展示，重试时可能回退，不能用作断点。 |
+| `confirmedBytes` | `string` | 已写入任务库的分片回执对应的字节数之和。 |
 | `transferredParts` | `number` | 本次调用实际传输的片数。 |
 | `reusedParts` | `number` | 本次调用复用的已确认片数。 |
 | `completed` | `boolean` | 整个任务是否完成。仅完成当前批次时为 false，宿主可继续调用。 |
 | `etag` | `string` | 完成时返回带双引号的对象 ETag，未完成时为空字符串。 |
 | `peakInFlight` | `number` | 本次调用观测到的在途请求并发峰值。 |
 
-### [TransferProgressEvent](../platforms/harmony/transfer/src/main/cpp/types/libfts3/Index.d.ts#L75)
+### [TransferProgressEvent](../platforms/harmony/transfer/src/main/cpp/types/libfts3/Index.d.ts#L77)
 
 客户端订阅事件。只包含任务标识和计数，不包含文件内容或授权。
 
@@ -1046,18 +1047,18 @@ ft_status ft_store_acknowledge(ft_store *store, const char *task);
 
 [`ft_s3_upload_fd`](#ft_s3_upload_fd) · [`ft_s3_upload_fd_observed`](#ft_s3_upload_fd_observed) · [`ft_s3_verify_upload_fd`](#ft_s3_verify_upload_fd) · [`ft_s3_download_file`](#ft_s3_download_file) · [`ft_s3_download_file_observed`](#ft_s3_download_file_observed) · [`ft_s3_cleanup_cancelled`](#ft_s3_cleanup_cancelled)
 
-### [ft_progress_callback](../include/file_transfer_multipart.h#L56)
+### [ft_progress_callback](../include/file_transfer_multipart.h#L57)
 
 ```c
 typedef void (*ft_progress_callback)(const ft_transfer_progress *progress, void *user_data);
 ```
 
-分片传输的已确认进度回调，运行在调用传输函数的工作线程。
+分片传输的实时进度回调，运行在调用传输函数的工作线程。
 
 - `progress`（输入）　仅在回调期间有效，保留时请复制。不会包含文件内容或凭证。
 - `user_data`（输入）　调用方提供的上下文，需保持有效直到传输函数返回。
 
-**说明**　进度依据已提交的回执。最后一片确认时 completed 仍为 0，只有合并或发布成功才为 1。请快速返回，禁止跨 C 边界抛异常。函数返回后不会再回调。
+**说明**　分片传输中约每 200 毫秒采样，有变化就通知，无变化时约每秒补报原值。起点、分片确认、成功完成立即通知。进度展示用 transferred_bytes，断点用 confirmed_bytes。最后一片确认时 completed 仍为 0，只有合并或发布成功才为 1。请快速返回，禁止跨 C 边界抛异常。函数返回后不会再回调。
 
 ### [ft_transfer_options](../include/file_transfer_multipart.h#L31)
 
@@ -1089,6 +1090,7 @@ typedef void (*ft_progress_callback)(const ft_transfer_progress *progress, void 
 | `uint32_t completed;` | 1 表示远端已合并或本地已发布，0 表示还有缺片。 |
 | `uint32_t peak_in_flight;` | 实测 HTTP 请求的并发峰值。无完整采样时为 0。 |
 | `char etag[256];` | 完成时返回带双引号的对象 ETag，未完成时为空。 |
+| `uint64_t transferred_bytes;` | 已确认 + 在途字节。上传为交给 HTTP 发送层，下载为已收到的正文。重试可回退，不用于恢复。 |
 
 | 常量 | 数值 | 含义 |
 | --- | ---: | --- |
@@ -1097,7 +1099,7 @@ typedef void (*ft_progress_callback)(const ft_transfer_progress *progress, void 
 
 <a id="ft_s3_upload_fd"></a>
 
-### [ft_s3_upload_fd](../include/file_transfer_multipart.h#L65)
+### [ft_s3_upload_fd](../include/file_transfer_multipart.h#L67)
 
 ```c
 ft_status ft_s3_upload_fd(const ft_s3_target *target, int fd, const ft_transfer_options *options,
@@ -1121,7 +1123,7 @@ ft_status ft_s3_upload_fd(const ft_s3_target *target, int fd, const ft_transfer_
 
 <a id="ft_s3_upload_fd_observed"></a>
 
-### [ft_s3_upload_fd_observed](../include/file_transfer_multipart.h#L80)
+### [ft_s3_upload_fd_observed](../include/file_transfer_multipart.h#L82)
 
 ```c
 ft_status ft_s3_upload_fd_observed(const ft_s3_target *target, int fd, const ft_transfer_options *options,
@@ -1133,7 +1135,7 @@ ft_status ft_s3_upload_fd_observed(const ft_s3_target *target, int fd, const ft_
 - `target`（输入）　存储目标和上传授权。
 - `fd`（输入）　保持有效的只读源文件描述符。
 - `options`（输入）　原任务标识、分片大小及本次调度设置。
-- `callback`（输入）　可空的 ft_progress_callback，按已确认字节报告进度。
+- `callback`（输入）　可空的 ft_progress_callback，报告发送进度和已确认断点。
 - `user_data`（输入）　传给回调的上下文，可为空。
 - `out`（输出）　已初始化的进度缓冲区。
 
@@ -1143,7 +1145,7 @@ ft_status ft_s3_upload_fd_observed(const ft_s3_target *target, int fd, const ft_
 
 <a id="ft_s3_verify_upload_fd"></a>
 
-### [ft_s3_verify_upload_fd](../include/file_transfer_multipart.h#L94)
+### [ft_s3_verify_upload_fd](../include/file_transfer_multipart.h#L96)
 
 ```c
 ft_status ft_s3_verify_upload_fd(const ft_s3_target *target, int fd, const ft_transfer_options *options,
@@ -1169,7 +1171,7 @@ ft_status ft_s3_verify_upload_fd(const ft_s3_target *target, int fd, const ft_tr
 
 <a id="ft_s3_download_file"></a>
 
-### [ft_s3_download_file](../include/file_transfer_multipart.h#L109)
+### [ft_s3_download_file](../include/file_transfer_multipart.h#L111)
 
 ```c
 ft_status ft_s3_download_file(const ft_s3_target *target, const char *destination,
@@ -1193,7 +1195,7 @@ ft_status ft_s3_download_file(const ft_s3_target *target, const char *destinatio
 
 <a id="ft_s3_download_file_observed"></a>
 
-### [ft_s3_download_file_observed](../include/file_transfer_multipart.h#L125)
+### [ft_s3_download_file_observed](../include/file_transfer_multipart.h#L127)
 
 ```c
 ft_status ft_s3_download_file_observed(const ft_s3_target *target, const char *destination,
@@ -1206,7 +1208,7 @@ ft_status ft_s3_download_file_observed(const ft_s3_target *target, const char *d
 - `target`（输入）　存储目标和条件读取授权。
 - `destination`（输入）　应用私有目录中的目标文件名。
 - `options`（输入）　原任务标识、分片大小及本次调度设置。
-- `callback`（输入）　可空的 ft_progress_callback，按恢复起点、已提交区间、发布成功的顺序调用。
+- `callback`（输入）　可空的 ft_progress_callback，报告接收进度、已提交区间和最终发布结果。
 - `user_data`（输入）　传给回调的上下文，可为空。
 - `out`（输出）　已初始化的进度缓冲区。
 
@@ -1216,7 +1218,7 @@ ft_status ft_s3_download_file_observed(const ft_s3_target *target, const char *d
 
 <a id="ft_s3_cleanup_cancelled"></a>
 
-### [ft_s3_cleanup_cancelled](../include/file_transfer_multipart.h#L140)
+### [ft_s3_cleanup_cancelled](../include/file_transfer_multipart.h#L142)
 
 ```c
 ft_status ft_s3_cleanup_cancelled(const ft_s3_target *target, const ft_transfer_options *options);

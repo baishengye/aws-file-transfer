@@ -74,7 +74,7 @@ static UIStackView *Group(NSArray<UIView *> *views) {
     _detail = Label(@"", UIFontTextStyleSubheadline, muted);
     _sent = Label(@"上传    0%", UIFontTextStyleSubheadline, ink);
     _received = Label(@"下载    0%", UIFontTextStyleSubheadline, ink);
-    _speed = Label(@"按已确认的分片更新进度", UIFontTextStyleFootnote, muted);
+    _speed = Label(@"传输时显示平均速度和预计剩余时间", UIFontTextStyleFootnote, muted);
     _up = [UIProgressView new];
     _down = [UIProgressView new];
     _down.progressTintColor = UIColor.systemTealColor;
@@ -190,6 +190,9 @@ static UIStackView *Group(NSArray<UIView *> *views) {
         _speed.text = bytes < total ? [NSString stringWithFormat:@"平均 %@/s    预计还需 %.0f 秒",
                                       ReadableBytes(speed), ceil((total - bytes) / speed)] :
                                       [NSString stringWithFormat:@"平均 %@/s", ReadableBytes(speed)];
+    } else if (bytes < total) {
+        // 在途字节可能随重试回退，不继续展示上一次采样的速度。
+        _speed.text = @"等待传输数据";
     }
 }
 
@@ -199,7 +202,7 @@ static UIStackView *Group(NSArray<UIView *> *views) {
     int64_t total = session.length;
     _stage.text = upload ? @"正在核对原文件" : @"正在申请临时凭证";
     _detail.text = nil;
-    _speed.text = @"等待分片确认";
+    _speed.text = @"等待传输数据";
     [self busy:YES];
 
     // 只把可显示的快照切回主线程。串行操作执行完后再开放下一次点击。
@@ -241,7 +244,7 @@ static UIStackView *Group(NSArray<UIView *> *views) {
                 self->_up.progress = self->_down.progress = 0;
                 self->_sent.text = @"上传    0%";
                 self->_received.text = @"下载    0%";
-                self->_speed.text = @"按已确认的分片更新进度";
+                self->_speed.text = @"传输时显示平均速度和预计剩余时间";
             } else {
                 self->_stage.text = @"等待清理";
                 self->_detail.text = @"临时数据可能仍然保留，请检查网络并重试清理。";

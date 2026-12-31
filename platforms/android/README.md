@@ -27,4 +27,11 @@ Gradle 默认把 32 位和 64 位的 `libawsft.so` 打进同一个 AAR。CMake �
 | `transfer/src/test/` | JVM 队列测试 |
 | `transfer/src/androidTest/` | 真机上的 JNI、任务库迁移、账号隔离与描述符测试 |
 
+### 进度与断点
+
+`S3Transfer.Listener` 接收 `Progress`，通过队列时读取 `TransferQueue.Sample.progress`。持续传输中有字节变化时约每 200 毫秒更新一次。起点、分片确认和任务完成另行回调，快速请求可能在第一次定时更新前结束。等待分片期间若字节数没有变化，约每秒补报一次原值。
+
+- 界面按 `transferredBytes / totalBytes` 显示累计进度。该值已经包含确认和在途部分，重试时可能回退。队列按实时读数估算速度和剩余秒数。
+- `confirmedBytes` 表示回执已持久化的字节数。只有 `completed` 为真，才能确认上传已合并或下载已发布。请在回调线程快速返回，在主线程更新界面。
+
 重启后用 `recoverable` 查找已入库且可继续的任务。宿主需重新取得凭证、重开源文件并提交。尚未启动的排队项只在内存中。通过 `AndroidSource` 接管已授权的完整只读文件，等 Future 完成再关闭。当前明确拒绝管道及容器子区间，不会自动复制文件。真实提供者的授权与撤权验证留到 P1。

@@ -81,7 +81,7 @@ export class SmallObjectTransfer {
  * 非空对象最多分为 10000 片。零字节对象请使用 SmallObjectTransfer。
  * 当 completed 为 false 时，再次调用相同方法可继续传输。临时凭证过期后由宿主提供新凭证。
  * 任务完成后可通过 TransferStore.pending 查询，宿主保存业务结果后调用 TransferStore.acknowledge 确认。
- * 可选的 onProgress 在 ArkTS 线程依次报告恢复起点、已确认片和最终成功。慢消费者可能合并中间通知。
+ * 可选的 onProgress 在 ArkTS 线程依次报告恢复起点、分片内进度、已确认片和最终成功。慢消费者可能合并中间通知。
  * 只有 completed 为 true 才表示合并或发布已成功。以 Promise 拒绝判断失败，不会通过回调传递凭证或文件内容。
  * 任务占用时 Promise 以 FT_BUSY 拒绝。收到 FT_UNCERTAIN 时应先核实传输结果，避免重复提交。
  */
@@ -92,7 +92,7 @@ export class ResumableTransfer {
    * @param fd 可读且支持按偏移读取的源文件描述符。原生桥在入队前复制 fd，宿主负责关闭原描述符，
    * 直到任务完成前应保持源内容不变。
    * @param options 持久化任务标识、分片大小、并发数及本次调用的片数上限。
-   * @param onProgress 可选回调。按已提交的回执计数。同步异常不改变传输结果，Promise 结束后不再调用。
+   * @param onProgress 可选回调。transferredBytes 含在途字节，confirmedBytes 只含已确认的分片。同步异常不改变传输结果，Promise 结束后不再调用。
    * @returns Promise 返回本次调用结束时的进度。已过期的凭证会导致 FT_EXPIRED，源文件变化会导致 FT_CHANGED。
    */
   static upload(target: S3Target, fd: number, options: TransferOptions,
@@ -121,7 +121,7 @@ export class ResumableTransfer {
    * @param destination 尚不存在的单个文件名，最多 255 个 UTF-8 字节。不能含路径分隔符或控制字符，
    * 不能为单点、双点或以 .ft- 开头。续传时使用原文件名。
    * @param options 持久化任务标识、分片大小、并发数及本次调用的片数上限。
-   * @param onProgress 可选回调。按已提交的回执计数。同步异常不改变传输结果，Promise 结束后不再调用。
+   * @param onProgress 可选回调。transferredBytes 含在途字节，confirmedBytes 只含已确认的分片。同步异常不改变传输结果，Promise 结束后不再调用。
    * @returns Promise 返回本次调用结束时的进度。对象版本变化时以 FT_CHANGED 拒绝，目标已存在时以
    * FT_CONFLICT 拒绝，参数不合法时以 FT_INVALID 拒绝。
    */
@@ -182,7 +182,7 @@ export class TransferClient {
   private readonly listeners: Array<(event: TransferProgressEvent) => void> = [];
 
   /**
-   * 订阅本实例的上传和下载进度，包含任务 ID、scope、方向及已确认字节数。
+   * 订阅本实例的上传和下载进度，包含任务 ID、scope、方向、实时传输量及已确认字节数。
    * @param listener 在 ArkTS 线程接收新进度。同步异常不影响其他订阅或任务。
    * @returns 解除本次订阅的函数。可重复调用。关闭客户端时自动解除所有订阅。
    */
@@ -201,10 +201,14 @@ export class TransferClient {
   private observe(direction: 'upload' | 'download',
     onProgress?: (progress: TransferProgress) => void): (saved: TransferOptions, progress: TransferProgress) => void {
     let previous: string = '';
+    let previousTime = -1;
     return (saved: TransferOptions, progress: TransferProgress): void => {
-      // 续签重新打开原任务时，已确认进度可能与上一次结束时相同。真实的重新校验回退仍须通知。
-      const current = progress.confirmedBytes + (progress.completed ? '/done' : '/active');
-      if (this.closing !== undefined || current === previous) return;
+      // 合并紧邻的重复事件，保留原生约每秒一次的同值补报。
+      const current = progress.confirmedBytes + '/' + progress.transferredBytes +
+        (progress.completed ? '/done' : '/active');
+      const now = uptimeMillis();
+      if (this.closing !== undefined || (current === previous && now - previousTime < 500)) return;
+      previousTime = now;
       previous = current;
       const event: TransferProgressEvent = { scope: saved.scope, taskId: saved.taskId, direction, progress };
       const snapshot = this.listeners.slice();
@@ -231,7 +235,7 @@ export class TransferClient {
    * 且在整个传输期间保持文件内容不变。
    * @param options 任务标识和调度参数。maxParts 必须为 0，否则以 FT_INVALID 拒绝。
    * @param renew 返回同一存储目标及新临时凭证的异步回调。回调内请勿等待此实例关闭。
-   * @param onProgress 可选的单任务回调。只报告已确认进度，续签时不会重复通知相同起点。
+   * @param onProgress 可选的单任务回调。包含在途进度，续签时不会重复通知相同起点。
    * @returns Promise 返回最后一次原生调用的进度。客户端已关闭或关闭后无法继续续签、重试时以 FT_CLOSED 拒绝。
    */
   async upload(target: S3Target, fd: number, options: TransferOptions,
@@ -248,7 +252,7 @@ export class TransferClient {
    * @param destination 任务目录下尚不存在的单个文件名，续传时使用原文件名。
    * @param options 任务标识和调度参数。maxParts 必须为 0，否则以 FT_INVALID 拒绝。
    * @param renew 返回同一存储目标及新临时凭证的异步回调。回调内请勿等待此实例关闭。
-   * @param onProgress 可选的单任务回调。只报告已确认进度，续签时不会重复通知相同起点。
+   * @param onProgress 可选的单任务回调。包含在途进度，续签时不会重复通知相同起点。
    * @returns Promise 返回最后一次原生调用的进度。客户端已关闭或关闭后无法继续续签、重试时以 FT_CLOSED 拒绝。
    */
   async download(target: S3Target, destination: string, options: TransferOptions,
@@ -444,7 +448,7 @@ export class TransferStore {
   }
 }
 
-/** 排队任务的进度。继承 TransferProgress 全部字段，仅统计本轮新增的已确认字节。 */
+/** 排队任务的进度。按本轮新增的传输字节估算速度，包含在途字节。 */
 export interface TransferQueueProgress extends TransferProgress {
   /** 从本次起点到当前的平均字节数每秒。首次通知、未新增字节或时间不足时为 null。 */
   readonly bytesPerSecond: number | null;
@@ -470,7 +474,9 @@ function measureProgress(listener: (value: TransferQueueProgress) => void): (val
   return (value: TransferProgress): void => {
     const now = uptimeMillis();
     // 分片任务最大 10000 × 8 MiB，低于 Number 可精确表示的整数上限。
-    const bytes = Number(value.confirmedBytes);
+    // 兼容仅报告分片确认值的旧版事件。重试导致实时传输量回退时重设速度基线。
+    const transferred = value.transferredBytes ?? value.confirmedBytes;
+    const bytes = Number(transferred);
     if (startTime < 0 || now < startTime || bytes < previousBytes) {
       startTime = now;
       startBytes = bytes;
@@ -483,6 +489,7 @@ function measureProgress(listener: (value: TransferQueueProgress) => void): (val
     const event: TransferQueueProgress = {
       totalBytes: value.totalBytes,
       confirmedBytes: value.confirmedBytes,
+      transferredBytes: transferred,
       transferredParts: value.transferredParts,
       reusedParts: value.reusedParts,
       completed: value.completed,

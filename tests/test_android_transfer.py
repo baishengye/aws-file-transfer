@@ -61,8 +61,13 @@ ft_status ft_s3_upload_fd_observed(const ft_s3_target* t, int fd, const ft_trans
     out->reused_parts = 1;
     for (unsigned i = 0; i < 10000; ++i) {
         out->transferred_parts = i;
-        out->confirmed_bytes = (i + 1ULL) * options->part_bytes;
+        out->confirmed_bytes = out->transferred_bytes = (i + 1ULL) * options->part_bytes;
         if (cb) cb(out, data);
+        if (i == 9998) {
+            // 在第 10000 片内注入一次未确认回调，覆盖 JNI 的 64 位计数及字段顺序。
+            out->transferred_bytes += 65536;
+            if (cb) cb(out, data);
+        }
     }
     out->completed = 1;
     out->peak_in_flight = 2;
@@ -134,13 +139,17 @@ public class TransferCheck {
             };
             Progress last = upload ? S3Transfer.upload(t, 0, op, listener)
                                    : S3Transfer.download(t, "目标📄", op, listener);
-            assert entries.size() == 10001 && entries.get(0).confirmedBytes == 5242880;
-            Progress full = entries.get(9999);
+            assert entries.size() == 10002 && entries.get(0).confirmedBytes == 5242880;
+            Progress live = entries.get(9999);
+            assert live.confirmedBytes == 9999L * 5242880 && live.transferredBytes == live.confirmedBytes + 65536;
+            assert live.transferredParts == 9998 && !live.completed;
+            Progress full = entries.get(10000);
             assert full.confirmedBytes == 52428800000L && !full.completed && full.etag.isEmpty();
             assert last.totalBytes == full.confirmedBytes && last.confirmedBytes == last.totalBytes;
             assert last.completed && last.transferredParts == 9999 && last.reusedParts == 1;
             assert last.peakInFlight == 2 && last.etag.equals("\"版本🔖\"");
-            assert entries.get(10000).completed && entries.get(10000).etag.equals(last.etag);
+            assert last.transferredBytes == last.totalBytes && full.transferredBytes == last.totalBytes;
+            assert entries.get(10001).completed && entries.get(10001).etag.equals(last.etag);
         }
         assert S3Transfer.upload(t, 0, op, null).completed;
         expect("FT_UNCERTAIN", () -> S3Transfer.verifyUpload(t, 0, op));

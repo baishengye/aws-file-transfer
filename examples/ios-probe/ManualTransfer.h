@@ -1,8 +1,8 @@
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
-/// 工作队列按序传递状态和当前方向的速度、已确认字节。速度为负表示暂无样本。
-typedef void (^ManualUpdate)(NSString *status, int64_t confirmedBytes, double bytesPerSecond);
+/// 工作队列按序传递状态和当前方向的速度、含在途数据的传输字节数。速度为负表示暂无样本。
+typedef void (^ManualUpdate)(NSString *status, int64_t transferredBytes, double bytesPerSecond);
 
 /// 一个实例仅管理一次诊断。工作方法同步执行，请在串行队列调用，方法返回后再读取结果。
 @interface ManualTransfer : NSObject

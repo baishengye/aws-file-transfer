@@ -11,8 +11,12 @@ typedef void (^AWSFTProgress)(NSDictionary *progress);
  * target 包含 endpoint、region、bucket、objectKey、accessKeyId、secretAccessKey、
  * sessionToken 和 expirationUnixSeconds。每次调用重新传入有效临时凭证。
  * options 包含 directory、scope、taskId、partBytes、concurrency 和 maxParts。
- * directory 是已存在的应用私有目录绝对路径。进度中的 totalBytes、confirmedBytes
- * 是十进制字符串。返回 nil 或 NO 表示失败，error.localizedDescription 为 FT_ 错误码。
+ * directory 是已存在的应用私有目录绝对路径。返回 nil 或 NO 表示失败，
+ * error.localizedDescription 为 FT_ 错误码。
+ *
+ * 分片上传和分段下载的进度包含三个十进制字符串。totalBytes 是文件总字节数，
+ * transferredBytes 包含当前在途字节，传输中约每 200 毫秒更新，重试时可能回退。
+ * confirmedBytes 只统计已提交的回执，重启后按此断点恢复。以 completed 判断成功。
  */
 __attribute__((visibility("default")))
 @interface AWSFTTransfer : NSObject

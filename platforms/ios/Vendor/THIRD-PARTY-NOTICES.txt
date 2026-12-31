@@ -1,6 +1,6 @@
 AWS CRT dependencies for iOS
 
-The aws-c-s3 receive path is modified to bound response sizes.
+The aws-c-s3 HTTP paths are modified to bound response sizes and report upload and download progress.
 
 ===== aws-c-common 0bd1085c424a3040bb7061f34a9f66f0d8f0ab8c =====
 

@@ -16,16 +16,24 @@ JAVA = SOURCE / "java/io/awsft/transfer"
 STUB = r"""
 #include "file_transfer_multipart.h"
 #include <cstring>
+#include <initializer_list>
 #include <jni.h>
 
 ft_status ft_s3_upload_fd_observed(const ft_s3_target* t, int, const ft_transfer_options*,
                                   ft_progress_callback cb, void* data, ft_transfer_progress* out) {
     out->total_bytes = 13;
-    out->confirmed_bytes = 5;
+    out->confirmed_bytes = out->transferred_bytes = 5;
     if (cb) cb(out, data);
     if (!strcmp(t->session_token, "expired")) return FT_EXPIRED;
     if (!strcmp(t->session_token, "denied")) return FT_S3_FAILED;
+    // 在途进度可重复或回退。即使总传输量不变，分片确认也必须独立送达。
+    for (unsigned n : {8u, 8u, 5u, 10u}) {
+        out->transferred_bytes = n;
+        if (cb) cb(out, data);
+    }
     out->confirmed_bytes = 10;
+    if (cb) cb(out, data);
+    out->transferred_bytes = 13;
     if (cb) cb(out, data);
     out->confirmed_bytes = 13;
     if (cb) cb(out, data);
@@ -146,11 +154,20 @@ public final class QueueCheck {
                 samples.add(s);
                 throw new RuntimeException("listener_error");
             }).get();
-            assert done.completed && samples.size() == 4 && renewals.get() == 1;
-            assert samples.get(0).progress.confirmedBytes == 5 && samples.get(0).bytesPerSecond == null;
-            assert samples.get(0).remainingSeconds == null;
+            long[] transferred = {5, 8, 5, 10, 10, 13, 13, 13};
+            long[] confirmed = {5, 5, 5, 5, 10, 10, 13, 13};
+            assert done.completed && samples.size() == transferred.length && renewals.get() == 1;
+            for (int i = 0; i < samples.size(); ++i) {
+                Progress p = samples.get(i).progress;
+                assert p.transferredBytes == transferred[i] && p.confirmedBytes == confirmed[i];
+                assert p.completed == (i == samples.size() - 1);
+            }
+            assert samples.get(0).bytesPerSecond == null && samples.get(0).remainingSeconds == null;
             assert samples.get(1).bytesPerSecond > 0 && samples.get(1).remainingSeconds > 0;
-            assert samples.get(2).remainingSeconds == null && samples.get(3).remainingSeconds == 0L;
+            assert samples.get(2).bytesPerSecond == null && samples.get(2).remainingSeconds == null;
+            assert samples.get(3).bytesPerSecond > 0 && samples.get(3).remainingSeconds > 0;
+            assert samples.get(5).remainingSeconds == null && samples.get(6).remainingSeconds == null;
+            assert samples.get(7).remainingSeconds == 0L;
             failure(queue.upload(target("denied"), 0, plan("a", 1), renew, null), "FT_S3_FAILED");
             assert renewals.get() == 1;
             failure(queue.upload(EXPIRED, 0, plan("a", 1), () -> {

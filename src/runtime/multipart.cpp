@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -134,31 +135,60 @@ struct Job {
     void schedule(const PartPlan& plan, const Recovery& recovery, Fetch fetch, Commit commit) {
         const auto& missing = recovery.pending;
         progress.total_bytes = plan.size();
-        progress.confirmed_bytes = recovery.confirmed;
+        progress.transferred_bytes = progress.confirmed_bytes = recovery.confirmed;
         progress.reused_parts = plan.count() - static_cast<uint32_t>(missing.size());
         notify();
+        constexpr auto interval = std::chrono::milliseconds(200);
+        const bool live = callback && progress.struct_size >= sizeof(progress);
         const size_t count = options.max_parts ? std::min<size_t>(missing.size(), options.max_parts) : missing.size();
         for (size_t i = 0; i < count; i += options.concurrency) {
             active();
-            const uint32_t first = missing[i];
-            const bool pair = options.concurrency == 2 && i + 1 < count;
-            std::future<string> pending;
-            if (pair) pending = std::async(std::launch::async, fetch, missing[i + 1]);
+            const size_t batch = std::min<size_t>(options.concurrency, count - i);
+            // 每个请求独占一个计数槽，生命周期覆盖 future 的析构和 CRT shutdown。
+            // 只有用户订阅实时进度才把首片移到后台。调度线程负责采样、入库及所有宿主回调。
+            std::atomic<uint32_t> running[2]{{0}, {0}};
+            std::future<string> pending[2];
+            for (size_t k = 0; k < batch; ++k) {
+                const auto mode = live || k ? std::launch::async : std::launch::deferred;
+                pending[k] = std::async(mode, fetch, missing[i + k], live ? &running[k] : nullptr);
+            }
+            auto transferred = [&] {
+                auto bytes = progress.confirmed_bytes;
+                for (size_t k = 0; k < batch; ++k) {
+                    bytes += std::min<uint64_t>(running[k].load(std::memory_order_relaxed),
+                                                plan.at(missing[i + k]).length);
+                }
+                return bytes;
+            };
             std::exception_ptr failed;
-            auto accept = [&](uint32_t n, auto receive) {
+            for (size_t k = 0; k < batch; ++k) {
                 try {
-                    auto data = receive();
+                    // HTTP 层可能成批交付字节。没有新数据时约每秒补报原值，绝不插值。
+                    // 重试清零时允许实时值回退，但不更改已确认值。
+                    using Clock = std::chrono::steady_clock;
+                    auto last = Clock::now();
+                    while (live && pending[k].wait_for(interval) == std::future_status::timeout) {
+                        const auto bytes = transferred();
+                        const auto now = Clock::now();
+                        if (bytes == progress.transferred_bytes && now - last < std::chrono::seconds(1)) continue;
+                        last = now;
+                        progress.transferred_bytes = bytes;
+                        notify();
+                    }
+                    auto data = pending[k].get();
+                    running[k].store(0, std::memory_order_relaxed);
                     active();
+                    const auto n = missing[i + k];
                     commit(n, data);
                     progress.confirmed_bytes += plan.at(n).length;
                     ++progress.transferred_parts;
+                    progress.transferred_bytes = transferred();
                     notify();
                 } catch (...) {
+                    running[k].store(0, std::memory_order_relaxed);
                     if (!failed) failed = std::current_exception();
                 }
-            };
-            accept(first, [&] { return fetch(first); });
-            if (pair) accept(missing[i + 1], [&] { return pending.get(); });
+            }
             if (failed) std::rethrow_exception(failed);
         }
     }
@@ -295,8 +325,8 @@ void upload(Job& job, int fd, const string& storage) {
     for (auto n : recovery.pending) {
         if (receipts.erase(n)) check(ft_store_discard_part(job.db, job.id, job.epoch, session.c_str(), n));
     }
-    job.schedule(plan, recovery, [&](uint32_t n) {
-        return job.remote.send(session, n, readPart(fd, plan.at(n), file));
+    job.schedule(plan, recovery, [&](uint32_t n, std::atomic<uint32_t>* transferred) {
+        return job.remote.send(session, n, readPart(fd, plan.at(n), file), transferred);
     }, [&](uint32_t n, const string& tag) {
         unchanged(fd, file);
         const auto bytes = plan.at(n).length;
@@ -446,8 +476,8 @@ void download(Job& job, int directory, const string& prefix, const string& stora
         require(ftruncate(file.fd, 0) == 0, FT_FILE_ERROR);
         recovery = reconcileDownload(plan, {}, head.etag, 0);
     }
-    job.schedule(plan, recovery, [&](uint32_t n) {
-        return job.remote.read(plan, n, head.etag);
+    job.schedule(plan, recovery, [&](uint32_t n, std::atomic<uint32_t>* transferred) {
+        return job.remote.read(plan, n, head.etag, transferred);
     }, [&](uint32_t n, const string& data) {
         writeRange(file.fd, plan.at(n), data);
         check(ft_store_commit_range(job.db, job.id, job.epoch, head.etag.c_str(), temporary.c_str(), n, data.size()));
@@ -502,6 +532,7 @@ void run(Transport& remote, const string& storage, int source, const char* desti
         case Operation::Download: download(job, dir.fd, prefix, storage, destination); break;
         case Operation::Cleanup: cleanupCancelled(job, dir.fd, prefix, storage); break;
     }
+    progress.transferred_bytes = progress.confirmed_bytes;
     progress.peak_in_flight = remote.peak();
     if (progress.completed) job.notify();
 }

@@ -43,9 +43,9 @@ public final class TransferQueue {
 
     /** 单个任务的一次不可变进度快照。 */
     public static final class Sample {
-        /** 已确认的进度。完成状态始终以 progress.completed 为准。 */
+        /** 含在途数据和断点的进度快照。完成状态始终以 progress.completed 为准。 */
         public final Progress progress;
-        /** 本次起点之后新增的已确认字节数除以经过的秒数。尚无有效采样时为 null。 */
+        /** 本次起点之后的实时字节增量除以经过的秒数。回退时重新计时，尚无有效采样时为 null。 */
         public final Double bytesPerSecond;
         /** 按平均速度估计的剩余秒数，向上取整。无法估算或等待发布时为 null，完成时为 0。 */
         public final Long remainingSeconds;
@@ -53,7 +53,7 @@ public final class TransferQueue {
         private Sample(Progress value, Double speed) {
             progress = value;
             bytesPerSecond = speed;
-            long left = value.totalBytes - value.confirmedBytes;
+            long left = value.totalBytes - value.transferredBytes;
             if (value.completed) remainingSeconds = 0L;
             else if (speed != null && left > 0) remainingSeconds = (long) Math.ceil(left / speed);
             else remainingSeconds = null;
@@ -288,14 +288,15 @@ public final class TransferQueue {
     private final class Meter implements S3Transfer.Listener {
         private final Listener listener;
         private long baseline, since;
-        private long previous = -1;
+        private long previous = -1, confirmed = -1;
         private boolean completed;
 
         Meter(Listener listener) { this.listener = listener; }
 
         @Override public void onProgress(Progress value) {
-            long bytes = value.confirmedBytes;
-            if (closing || (bytes == previous && value.completed == completed)) return;
+            long bytes = value.transferredBytes;
+            // 整片字节已送出时，随后收到回执可能只改变 confirmedBytes。保留这次断点通知。
+            if (closing || (bytes == previous && value.confirmedBytes == confirmed && value.completed == completed)) return;
             long now = System.nanoTime();
             if (previous < 0 || bytes < previous) {
                 // 不把排队时长、断点或重新核验后失效的字节计入本次平均速度。
@@ -303,6 +304,7 @@ public final class TransferQueue {
                 since = now;
             }
             previous = bytes;
+            confirmed = value.confirmedBytes;
             completed = value.completed;
             long elapsed = now - since;
             Double speed = elapsed > 0 && bytes > baseline ? (bytes - baseline) * 1e9 / elapsed : null;

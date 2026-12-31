@@ -1,0 +1,202 @@
+{
+  "schema": 1,
+  "platform": "android",
+  "scope": "base",
+  "start_utc": "2026-12-31T02:02:47+00:00",
+  "status": "PASS",
+  "stages": [
+    {
+      "stage": "up1",
+      "status": "PASS",
+      "start_utc": "2026-12-31T02:02:55+00:00",
+      "detail": "bytes=5242880 sent=1 reused=0 complete=0 sts=1 paused=1 callbacks=2 initial=0",
+      "process_bits": 32,
+      "live": {
+        "count": 4,
+        "distinct": 4,
+        "median_ms": 802,
+        "max_interval_ms": 802,
+        "confirmed_bytes": 0,
+        "elapsed_ms_and_bytes": [
+          [
+            357,
+            2292710
+          ],
+          [
+            1159,
+            3062758
+          ],
+          [
+            1961,
+            3832806
+          ],
+          [
+            2763,
+            4602854
+          ]
+        ]
+      }
+    },
+    {
+      "stage": "up2",
+      "status": "PASS",
+      "start_utc": "2026-12-31T02:03:04+00:00",
+      "detail": "bytes=13631488 sent=2 reused=1 complete=1 sts=1 resumed=1 callbacks=4 initial=5242880 final=1",
+      "process_bits": 32
+    },
+    {
+      "stage": "down1",
+      "status": "PASS",
+      "start_utc": "2026-12-31T02:03:12+00:00",
+      "detail": "bytes=5242880 sent=1 reused=0 complete=0 sts=1 paused=1 callbacks=2 initial=0",
+      "process_bits": 32,
+      "live": {
+        "count": 27,
+        "distinct": 27,
+        "median_ms": 201.0,
+        "max_interval_ms": 202,
+        "confirmed_bytes": 0,
+        "elapsed_ms_and_bytes": [
+          [
+            249,
+            146947
+          ],
+          [
+            449,
+            359939
+          ],
+          [
+            650,
+            556547
+          ],
+          [
+            850,
+            753155
+          ],
+          [
+            1051,
+            949763
+          ],
+          [
+            1252,
+            1146371
+          ],
+          [
+            1453,
+            1342979
+          ],
+          [
+            1654,
+            1539587
+          ],
+          [
+            1855,
+            1719811
+          ],
+          [
+            2056,
+            1916419
+          ],
+          [
+            2257,
+            2113027
+          ],
+          [
+            2458,
+            2309635
+          ],
+          [
+            2659,
+            2506243
+          ],
+          [
+            2859,
+            2702851
+          ],
+          [
+            3060,
+            2883075
+          ],
+          [
+            3261,
+            3079683
+          ],
+          [
+            3463,
+            3276291
+          ],
+          [
+            3663,
+            3472899
+          ],
+          [
+            3864,
+            3653123
+          ],
+          [
+            4065,
+            3849731
+          ],
+          [
+            4266,
+            4046339
+          ],
+          [
+            4467,
+            4226563
+          ],
+          [
+            4669,
+            4423171
+          ],
+          [
+            4870,
+            4636163
+          ],
+          [
+            5071,
+            4816387
+          ],
+          [
+            5271,
+            5012995
+          ],
+          [
+            5472,
+            5209603
+          ]
+        ]
+      }
+    },
+    {
+      "stage": "down2",
+      "status": "PASS",
+      "start_utc": "2026-12-31T02:03:20+00:00",
+      "detail": "bytes=13631488 sent=2 reused=1 complete=1 sts=1 resumed=1 callbacks=4 initial=5242880 final=1 verified=13631488 ack=2",
+      "process_bits": 32
+    },
+    {
+      "stage": "cleanup",
+      "status": "PASS",
+      "start_utc": "2026-12-31T02:03:28+00:00",
+      "detail": "deleted=404 local=1",
+      "process_bits": 32
+    }
+  ],
+  "packaged_abis": [
+    "arm64-v8a",
+    "armeabi-v7a"
+  ],
+  "aar_sha256": "eb10ed90cb52ac8a0e0cb2ee611c1f71a71383fb30d3501ab0e0a379019c729f",
+  "apk_sha256": "1567aaaccc2a03529211a46c5c6b9ea0528155d931302638f45183e021752a41",
+  "signature_verified": true,
+  "native_verified": true,
+  "model": "CMR-W09",
+  "api": "28",
+  "abi": "armeabi-v7a",
+  "installed_verified": true,
+  "rustfs_version": "1.1.0",
+  "end_utc": "2026-12-31T02:03:30+00:00",
+  "bytes_per_second_per_connection": 1048576,
+  "relay": "device-loopback"
+}

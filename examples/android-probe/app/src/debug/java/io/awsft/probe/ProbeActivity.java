@@ -123,19 +123,28 @@ public final class ProbeActivity extends Activity {
                 resume ? 2 : 1, resume ? 0 : 1);
 
         List<Progress> events = new ArrayList<>();
+        long start = System.nanoTime();
+        S3Transfer.Listener record = value -> {
+            events.add(value);
+            // 调试阶段只记录合成文件的在途读数和相对时间，便于检查分片内部的更新频率。
+            if (value.transferredBytes > value.confirmedBytes) {
+                Log.i("FTLive", stage + " ms=" + ((System.nanoTime() - start) / 1_000_000L) +
+                        " transferred=" + value.transferredBytes + " confirmed=" + value.confirmedBytes);
+            }
+        };
         Progress result;
         if (upload) {
             step = "upload";
             // 每次进程启动都重新打开源文件，在阻塞调用结束后才关闭描述符。
             try (ParcelFileDescriptor file = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)) {
-                result = S3Transfer.upload(target, file.getFd(), options, events::add);
+                result = S3Transfer.upload(target, file.getFd(), options, record);
             }
         } else {
             step = "download";
-            result = S3Transfer.download(target, DOWNLOAD, options, events::add);
+            result = S3Transfer.download(target, DOWNLOAD, options, record);
         }
         step = "progress";
-        checkProgress(events, result, resume);
+        int checkpoints = checkProgress(events, result, resume);
         if (!resume) {
             step = "pause";
             TransferStore.pause(directory, SCOPE, task);
@@ -148,7 +157,7 @@ public final class ProbeActivity extends Activity {
         }
         String metrics = "bytes=" + result.confirmedBytes + " sent=" + result.transferredParts +
                 " reused=" + result.reusedParts + " complete=" + (result.completed ? 1 : 0) +
-                " sts=1 " + (resume ? "resumed=1" : "paused=1") + " callbacks=" + events.size() +
+                " sts=1 " + (resume ? "resumed=1" : "paused=1") + " callbacks=" + checkpoints +
                 " initial=" + events.get(0).confirmedBytes + (resume ? " final=1" : "");
         if (stage.equals("down2")) {
             step = "digest";
@@ -321,20 +330,33 @@ public final class ProbeActivity extends Activity {
               row.confirmedBytes == TOTAL && (upload ? etag : DOWNLOAD).equals(row.resultId));
     }
 
-    private static void checkProgress(List<Progress> events, Progress result, boolean resume) {
-        // 末片已确认和远端合并或本地发布成功是两个不同的回调。
+    private static int checkProgress(List<Progress> events, Progress result, boolean resume) {
+        // 原有回执的 callbacks 只统计起点、分片确认及最终成功，额外在途通知另行核对。
         long[] bytes = resume ? new long[]{PART, 2 * PART, TOTAL, TOTAL} : new long[]{0, PART};
-        check(events.size() == bytes.length && result.totalBytes == TOTAL &&
+        check(!events.isEmpty() && result.totalBytes == TOTAL &&
               result.confirmedBytes == (resume ? TOTAL : PART) && result.reusedParts == (resume ? 1 : 0) &&
-              result.transferredParts == (resume ? 2 : 1) && result.completed == resume &&
-              result.etag.isEmpty() != resume);
-        for (int i = 0; i < bytes.length; ++i) {
-            Progress value = events.get(i);
-            boolean done = resume && i == bytes.length - 1;
-            check(value.totalBytes == TOTAL && value.confirmedBytes == bytes[i] && value.completed == done &&
-                  value.reusedParts == result.reusedParts && value.transferredParts == (done ? i - 1 : i) &&
-                  (done ? result.etag : "").equals(value.etag));
+              result.transferredBytes == result.confirmedBytes && result.transferredParts == (resume ? 2 : 1) &&
+              result.completed == resume && result.etag.isEmpty() != resume);
+        int count = 0;
+        Progress previous = null;
+        for (Progress value : events) {
+            check(value.totalBytes == TOTAL && value.reusedParts == result.reusedParts &&
+                  value.confirmedBytes <= value.transferredBytes && value.transferredBytes <= result.confirmedBytes);
+            if (previous != null && value.confirmedBytes == previous.confirmedBytes && !value.completed) {
+                // 并发时后片可能在前片确认前送达，实时读数可领先一个以上的分片。
+                check(!previous.completed && value.transferredParts == previous.transferredParts &&
+                      value.etag.isEmpty());
+            } else {
+                boolean done = resume && count == bytes.length - 1;
+                check(count < bytes.length && value.confirmedBytes == bytes[count] && value.completed == done &&
+                      value.transferredParts == (done ? count - 1 : count) &&
+                      (done ? result.etag : "").equals(value.etag));
+                ++count;
+            }
+            previous = value;
         }
+        check(count == bytes.length && events.get(0).transferredBytes == bytes[0]);
+        return count;
     }
 
     static void generate(File source, String run) throws IOException {

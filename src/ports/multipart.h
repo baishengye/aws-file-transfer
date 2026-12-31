@@ -1,6 +1,7 @@
 #pragma once
 #include "domain/recovery.h"
 #include "file_transfer_multipart.h"
+#include <atomic>
 #include <memory>
 
 namespace ft::mp {
@@ -9,18 +10,21 @@ struct Failure { ft_status status; };
 inline void require(bool ok, ft_status status) { if (!ok) throw Failure{status}; }
 
 /// 传输端口绑定一次执行的目标和临时凭证。只有 send、read 会被并发调用。
+/// transferred 由调度器持有，只允许在本次 send/read 期间更新。单片不超过 8 MiB。
 /// 响应校验由适配器负责，任务时序、分片预算和数据库提交由调用线程管理。
 struct Transport {
     virtual ~Transport() = default;
     virtual std::string create() = 0;
     virtual Receipts list(const std::string& session, uint32_t count) = 0;
-    virtual std::string send(const std::string& session, uint32_t number, const std::string& data) = 0;
+    virtual std::string send(const std::string& session, uint32_t number, const std::string& data,
+                             std::atomic<uint32_t>* transferred) = 0;
     /// 仅当请求未发出或服务端明确因令牌过期拒绝时，才可抛出 Failure{FT_EXPIRED}。
     /// 其他无法核实结果的错误必须保留 FINALIZING，禁止再次发送合并请求。
     virtual std::string complete(const std::string& session, const Receipts& ordered) = 0;
     virtual void abort(const std::string& session) = 0;
     virtual Receipt head() = 0;
-    virtual std::string read(const PartPlan& plan, uint32_t number, const std::string& etag) = 0;
+    virtual std::string read(const PartPlan& plan, uint32_t number, const std::string& etag,
+                             std::atomic<uint32_t>* transferred = nullptr) = 0;
     virtual uint32_t peak() const = 0;
 };
 

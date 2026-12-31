@@ -391,9 +391,10 @@ bool progressObject(napi_env env, const ft_transfer_progress& progress, napi_val
     };
     const auto length = strnlen(progress.etag, sizeof(progress.etag));
     return length < sizeof(progress.etag) && progress.completed <= 1 &&
-           progress.confirmed_bytes <= progress.total_bytes &&
+           progress.confirmed_bytes <= progress.transferred_bytes && progress.transferred_bytes <= progress.total_bytes &&
            napi_create_object(env, &out) == napi_ok &&
            bytes("totalBytes", progress.total_bytes) && bytes("confirmedBytes", progress.confirmed_bytes) &&
+           bytes("transferredBytes", progress.transferred_bytes) &&
            number("transferredParts", progress.transferred_parts) && number("reusedParts", progress.reused_parts) &&
            number("peakInFlight", progress.peak_in_flight) &&
            napi_get_boolean(env, progress.completed != 0, &value) == napi_ok &&

@@ -1,0 +1,227 @@
+{
+  "schema": 1,
+  "platform": "ios-simulator",
+  "model": "iPhone 17 Pro",
+  "mode": "live",
+  "start_utc": "2026-12-31T01:46:22+00:00",
+  "status": "PASS",
+  "stages": [
+    {
+      "stage": "up1",
+      "status": "PASS",
+      "start_utc": "2026-12-31T01:47:07+00:00",
+      "live": {
+        "count": 11,
+        "distinct": 11,
+        "median_ms": 405.5,
+        "max_interval_ms": 610,
+        "confirmed_bytes": 0,
+        "elapsed_ms_and_bytes": [
+          [
+            204,
+            736233
+          ],
+          [
+            409,
+            1031145
+          ],
+          [
+            614,
+            1309673
+          ],
+          [
+            1020,
+            1604585
+          ],
+          [
+            1221,
+            1899497
+          ],
+          [
+            1422,
+            2210793
+          ],
+          [
+            2029,
+            2767849
+          ],
+          [
+            2637,
+            3292137
+          ],
+          [
+            3246,
+            3816425
+          ],
+          [
+            3651,
+            4340713
+          ],
+          [
+            4261,
+            4865001
+          ]
+        ]
+      },
+      "checks": "bytes=5242880 sent=1 reused=0 paused=1 callbacks=2 expired=1"
+    },
+    {
+      "stage": "up2",
+      "status": "PASS",
+      "start_utc": "2026-12-31T01:47:15+00:00",
+      "checks": "bytes=13631488 sent=2 reused=1 resumed=1 callbacks=4"
+    },
+    {
+      "stage": "down1",
+      "status": "PASS",
+      "start_utc": "2026-12-31T01:47:24+00:00",
+      "live": {
+        "count": 27,
+        "distinct": 27,
+        "median_ms": 203.0,
+        "max_interval_ms": 206,
+        "confirmed_bytes": 0,
+        "elapsed_ms_and_bytes": [
+          [
+            204,
+            163331
+          ],
+          [
+            409,
+            359939
+          ],
+          [
+            613,
+            556547
+          ],
+          [
+            815,
+            753155
+          ],
+          [
+            1020,
+            916995
+          ],
+          [
+            1224,
+            1146371
+          ],
+          [
+            1428,
+            1342979
+          ],
+          [
+            1632,
+            1539587
+          ],
+          [
+            1832,
+            1736195
+          ],
+          [
+            2038,
+            1932803
+          ],
+          [
+            2239,
+            2129411
+          ],
+          [
+            2443,
+            2326019
+          ],
+          [
+            2647,
+            2522627
+          ],
+          [
+            2850,
+            2719235
+          ],
+          [
+            3052,
+            2883075
+          ],
+          [
+            3252,
+            3079683
+          ],
+          [
+            3453,
+            3276291
+          ],
+          [
+            3656,
+            3472899
+          ],
+          [
+            3857,
+            3669507
+          ],
+          [
+            4062,
+            3866115
+          ],
+          [
+            4265,
+            4029955
+          ],
+          [
+            4466,
+            4226563
+          ],
+          [
+            4668,
+            4423171
+          ],
+          [
+            4873,
+            4619779
+          ],
+          [
+            5074,
+            4816387
+          ],
+          [
+            5275,
+            4980227
+          ],
+          [
+            5479,
+            5176835
+          ]
+        ]
+      },
+      "checks": "bytes=5242880 sent=1 reused=0 paused=1 callbacks=2"
+    },
+    {
+      "stage": "down2",
+      "status": "PASS",
+      "start_utc": "2026-12-31T01:47:32+00:00",
+      "checks": "bytes=13631488 sent=2 reused=1 resumed=1 callbacks=4 sha256=1 ack=2"
+    },
+    {
+      "stage": "cancel",
+      "status": "PASS",
+      "start_utc": "2026-12-31T01:47:41+00:00",
+      "checks": "canceled=1 cleanup=2"
+    },
+    {
+      "stage": "small",
+      "status": "PASS",
+      "start_utc": "2026-12-31T01:47:46+00:00",
+      "checks": "bytes=65536 stale=1 sha256=1"
+    },
+    {
+      "stage": "cleanup",
+      "status": "PASS",
+      "start_utc": "2026-12-31T01:47:51+00:00",
+      "checks": "deleted=404 local=1"
+    }
+  ],
+  "probe_framework_sha256": "25b683839599517fe2326ba4c40d2af4b846641a2435a8aa99403198d8af1b08",
+  "ios": "26.5",
+  "rustfs_version": "1.1.0",
+  "bytes_per_second_per_connection": 1048576,
+  "end_utc": "2026-12-31T01:47:56+00:00"
+}

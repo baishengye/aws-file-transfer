@@ -2,7 +2,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { ResumableTransfer, S3Target, TransferClient, TransferOptions, TransferProgress, TransferProgressEvent,
   TransferStore } from 'aws-s3-file-transfer';
 import s3probe from 'libs3probe.so';
-import { compareFiles } from './MultipartTest';
+import { compareFiles, inFlightUpdate } from './MultipartTest';
 
 const TOTAL = 13 * 1024 * 1024;
 const CODES: string[] = ['FT_BUSY', 'FT_CLOSED', 'FT_INVALID', 'FT_S3_FAILED', 'FT_CHANGED',
@@ -91,19 +91,27 @@ async function runFaults(client: TransferClient, source: number, filesDir: strin
     (value: TransferProgress): void => { direct.push(value); });
   const competing = await rejected(client.download(expired, 'denied.bin', options(directory, run, 'extra', 1), renew));
   const renewed = await active;
+  // 记录实际通知数，包含分片内的进度，退订后两条通道都不能再收到通知。
+  const delivered = notifications.length;
   unsubscribe();
   unsubscribe();
   // 两个请求都遇到过期时，重新打开任务不应重复通知相同的起点。
   const expected: string[] = ['0', '5242880', '10485760', '13631488', '13631488'];
-  if (notifications.length !== expected.length || direct.length !== expected.length) {
-    return 'FAIL step=fault_events error=' + notifications.length;
-  }
-  for (let i = 0; i < expected.length; ++i) {
+  if (notifications.length !== direct.length) return 'FAIL step=fault_events error=' + notifications.length;
+  let confirmed = 0;
+  for (let i = 0; i < notifications.length; ++i) {
     const event = notifications[i];
+    const progress = event.progress;
     if (event.scope !== paired.scope || event.taskId !== paired.taskId || event.direction !== 'download' ||
-      event.progress.confirmedBytes !== expected[i] || direct[i].confirmedBytes !== expected[i] ||
-      event.progress.completed !== (i === expected.length - 1)) return 'FAIL step=fault_event_order';
+      progress.confirmedBytes !== direct[i].confirmedBytes || progress.transferredBytes !== direct[i].transferredBytes ||
+      progress.completed !== direct[i].completed) return 'FAIL step=fault_event_order';
+    // 实时进度也要送达两种订阅，只按起点、整片确认和最终完成检查固定序列。
+    if (i > 0 && inFlightUpdate(direct[i - 1], direct[i])) continue;
+    if (progress.confirmedBytes !== expected[confirmed] ||
+      progress.completed !== (confirmed === expected.length - 1)) return 'FAIL step=fault_event_order';
+    ++confirmed;
   }
+  if (confirmed !== expected.length) return 'FAIL step=fault_events error=' + confirmed;
   if (competing !== 'FT_BUSY' || refreshes !== 1 || !renewed.completed || renewed.transferredParts !== 3 ||
     (await compareFiles(source, directory, 'renewed.bin')) !== TOTAL) return 'FAIL step=fault_renew';
   await TransferStore.acknowledge(directory, paired.scope, paired.taskId);
@@ -125,7 +133,7 @@ async function runFaults(client: TransferClient, source: number, filesDir: strin
   await TransferStore.acknowledge(directory, plan.scope, plan.taskId);
   if ((await TransferStore.pending(directory, plan.scope)).length) return 'FAIL step=fault_ack';
 
-  if (notifications.length !== expected.length || direct.length !== expected.length) return 'FAIL step=fault_late';
+  if (notifications.length !== delivered || direct.length !== delivered) return 'FAIL step=fault_late';
   // 运行器另外对照服务端六项请求计数，缺少任一种故障都不计为通过。
   return 'PASS ignored=1 expired=2 denied=1 drop=1 recovered=' + recovered.transferredParts +
     ' renewed=' + renewed.transferredParts + ' refreshes=' + refreshes +

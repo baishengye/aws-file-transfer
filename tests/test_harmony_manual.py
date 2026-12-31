@@ -76,7 +76,7 @@ const make = (play=false) => {
     },
     manualDelete:async id => {assert.equal(id,run); calls.push(['delete']); return 'OK';}
   };
-  const done = { completed:true, confirmedBytes:String(size), totalBytes:String(size) };
+  const done = { completed:true, confirmedBytes:String(size), transferredBytes:String(size), totalBytes:String(size) };
   class Queue {
     async upload(t,fd,opts,renew,onProgress) {
       assert.equal(fd,10); assert(opened.has(fd)); assert.equal(opts.directory,dir);
@@ -94,8 +94,11 @@ const make = (play=false) => {
       calls.push(['download']); this.report(onProgress); return done;
     }
     report(listener) {
-      for(const n of [0,5*1024*1024,size]) listener({...done,confirmedBytes:String(n),completed:false,
-        bytesPerSecond:n===0?null:4096,remainingSeconds:n===size?null:23});
+      // 在途字节先于分片确认，进度条可以提前到达文件末尾，但不能提前显示合并成功。
+      for(const [live,saved] of [[0,0],[65536,0],[5*1024*1024,5*1024*1024],[size,5*1024*1024],[size,size]]) {
+        listener({...done,confirmedBytes:String(saved),transferredBytes:String(live),completed:false,
+          bytesPerSecond:live===0?null:4096,remainingSeconds:live===size?null:23});
+      }
     }
     async close() {}
   }
@@ -150,11 +153,17 @@ test('只读 URI 不复制，选中不上传，连续点击去重，确认所有
   assert(r.latest().selected); assert.equal(r.count('grant'),0); assert.equal(r.count('write'),0);
   await Promise.all([r.ctrl.upload(),r.ctrl.upload()]);
   assert.equal(r.count('upload'),1); assert.equal(r.count('write'),0);
+  assert(r.states.some(s=>s.sent===65536 && s.status==='上传中' && !s.uploaded));
   assert(r.states.some(s=>s.sent===5*1024*1024 && s.speed===4096 && s.remaining===23));
+  assert(r.states.some(s=>s.sent===size && s.status==='上传中'));
+  assert(r.states.some(s=>s.sent===size && s.status==='正在确认上传结果'));
   assert(r.states.some(s=>s.sent===size && !s.uploaded)); assert(r.latest().uploaded);
   assert.equal(r.count('download'),0); assert.equal(r.count('delete'),0);
   await Promise.all([r.ctrl.download(),r.ctrl.download()]);
   assert.equal(r.count('download'),1); assert(r.latest().verified); assert.equal(r.latest().received,size);
+  assert(r.states.some(s=>s.received===65536 && s.status==='下载中' && !s.verified));
+  assert(r.states.some(s=>s.received===size && s.status==='下载中'));
+  assert(r.states.some(s=>s.received===size && s.status==='正在保存下载文件'));
   assert.deepEqual(r.calls.filter(c=>c[0]==='ack').map(c=>c[1]),[run+'-up',run+'-down']);
   assert.equal(r.count('delete'),1); assert.equal(r.count('remove'),1); assert.equal(r.opened.size,0);
   assert.doesNotMatch(JSON.stringify(r.states),/privateKey|privateToken|privateID|file:\/\/|\/app\//);

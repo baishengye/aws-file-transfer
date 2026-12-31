@@ -1,5 +1,6 @@
 #include "api/s3_target.h"
 #include "runtime/multipart.h"
+#include <cstddef>
 #include <cstring>
 #include <new>
 #include <stdexcept>
@@ -23,11 +24,15 @@ bool validDestination(const char* name) {
 ft_status invoke(const ft_s3_target* target, int source, const char* destination, Operation operation,
                  const ft_transfer_options* options, ft_transfer_progress* out,
                  ft_progress_callback callback = nullptr, void* context = nullptr) noexcept {
-    if (!out || out->abi_version != FT_ABI_VERSION || out->struct_size < sizeof(*out)) return FT_INVALID;
+    // 旧版 C 调用方只留出了 etag 之前及其自身的空间，按原布局写回且只报告确认事件。
+    constexpr auto legacySize = offsetof(ft_transfer_progress, transferred_bytes);
+    if (!out || out->abi_version != FT_ABI_VERSION ||
+        (out->struct_size != legacySize && out->struct_size < sizeof(*out))) return FT_INVALID;
     ft_transfer_progress progress{};
-    progress.struct_size = sizeof(progress);
+    const size_t size = out->struct_size == legacySize ? legacySize : sizeof(progress);
+    progress.struct_size = static_cast<uint32_t>(size);
     progress.abi_version = FT_ABI_VERSION;
-    *out = progress;
+    std::memcpy(out, &progress, size);
     try {
         require(target && options && options->struct_size >= sizeof(*options) &&
                 options->abi_version == FT_ABI_VERSION, FT_INVALID);
@@ -49,7 +54,7 @@ ft_status invoke(const ft_s3_target* target, int source, const char* destination
         // 目标字符串不包含任何授权材料。凭据续签不改变同一任务的可恢复性。
         const auto storage = std::string(target->endpoint) + "\n" + target->region + "\n" + path;
         ft::mp::run(*remote, storage, source, destination, *options, progress, operation, callback, context);
-        *out = progress;
+        std::memcpy(out, &progress, size);
         return FT_OK;
     } catch (const ft::mp::Failure& error) {
         return error.status;

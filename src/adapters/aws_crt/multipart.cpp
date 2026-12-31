@@ -36,11 +36,16 @@ class CrtTransport final : public Transport {
     // 每次重试仍使用同一份不可变的路径、请求体和版本约束。CRT 内部重试保持禁用。
     crt::Response request(const std::string& operation, const std::string& method,
                           const std::string& path, const std::string& body = {},
-                          const std::string& range = {}, const std::string& etag = {}) {
+                          const std::string& range = {}, const std::string& etag = {},
+                          std::atomic<uint32_t>* transferred = nullptr) {
         return crt::multipartRequest(operation, method, range, etag, [&] {
             checkGrant();
-            return client_.request(operation, method, path, body, range, etag);
-        }, [](std::chrono::milliseconds delay) { std::this_thread::sleep_for(delay); });
+            return client_.request(operation, method, path, body, range, etag, false, false, transferred);
+        }, [transferred](std::chrono::milliseconds delay) {
+            // 上次请求已 shutdown。只清除此片的在途计数，保留另一并发片与已提交的断点。
+            if (transferred) transferred->store(0, std::memory_order_relaxed);
+            std::this_thread::sleep_for(delay);
+        });
     }
 
 public:
@@ -68,9 +73,10 @@ public:
         return all;
     }
 
-    std::string send(const std::string& session, uint32_t number, const std::string& data) override {
+    std::string send(const std::string& session, uint32_t number, const std::string& data,
+                     std::atomic<uint32_t>* transferred) override {
         const auto part = path_ + "?partNumber=" + std::to_string(number) + "&uploadId=" + encodeUploadId(session);
-        auto reply = request("UploadPart", "PUT", part, data);
+        auto reply = request("UploadPart", "PUT", part, data, {}, {}, transferred);
         checkReply(reply, 200);
         require(validETag(reply.etag), FT_S3_FAILED);
         return reply.etag;
@@ -100,9 +106,10 @@ public:
         return {length, reply.etag};
     }
 
-    std::string read(const PartPlan& plan, uint32_t number, const std::string& etag) override {
+    std::string read(const PartPlan& plan, uint32_t number, const std::string& etag,
+                     std::atomic<uint32_t>* transferred) override {
         const auto range = "bytes=" + plan.at(number).bounds();
-        auto reply = request("GetObject", "GET", path_, {}, range, etag);
+        auto reply = request("GetObject", "GET", path_, {}, range, etag, transferred);
         checkReply(reply, 206);
         require(plan.accepts(number, reply.status, reply.contentRange, reply.body.size(), etag, reply.etag),
                 FT_CHANGED);

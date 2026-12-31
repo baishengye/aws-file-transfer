@@ -23,8 +23,8 @@
     <string name="untitled">已选文件</string>
     <string name="no_file">尚未选择文件</string>
     <string name="pick_help">可从手机选择，也可生成 13 MiB 示例。</string>
-    <string name="confirmed">已确认 %1$s / %2$s</string>
-    <string name="no_progress">每确认一个分片，进度更新一次。</string>
+    <string name="transfer_bytes">已传输 %1$s / %2$s\n已确认 %3$s</string>
+    <string name="no_progress">传输时将显示实时进度和已确认的断点。</string>
     <string name="transfer_percent">%1$d%%</string>
     <string name="transfer_speed">平均速度　%1$s</string>
     <string name="rate">%1$s/s</string>
@@ -53,7 +53,8 @@
     <string name="stage_fail_verify">校验失败</string>
     <string name="stage_fail_reset">清理未完成</string>
     <string name="service_help">在 Mac 双击「启动传输验证.command」，保持 USB 连接。</string>
-    <string name="part_help">按 5 MiB 分片确认进度。小文件可能一次完成。</string>
+    <string name="part_help">传输中约每 200 毫秒更新进度，每 5 MiB 确认一片。重试时进度可能回退。</string>
+    <string name="download_part_help">下载中约每 200 毫秒更新进度，每 %1$s 确认一段。重试时进度可能回退。</string>
     <string name="download_help">点击「下载并校验」，将文件下载到应用私有目录并对比 SHA-256。</string>
     <string name="verified_help">SHA-256 一致。手机临时文件和 Mac 上的测试对象已清理，原文件未改动。</string>
     <string name="verify_failed">无法确认文件一致。请清理重置，选择未被修改的文件重试。</string>

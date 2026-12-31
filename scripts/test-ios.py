@@ -9,6 +9,7 @@ import plistlib
 import re
 import runpy
 import secrets
+from statistics import median
 import subprocess
 import sys
 import time
@@ -72,6 +73,34 @@ def simulator():
     return device, '.'.join(map(str, version))
 
 
+def live_progress(samples):
+    """只统计首片内未确认的进度，排除起点、整片确认、合并与发布事件。"""
+    if not isinstance(samples, list) or not 3 <= len(samples) <= 64:
+        raise Error('首个 5 MiB 分片内缺少连续进度')
+    last_ms = last_bytes = 0
+    intervals = []
+    for point in samples:
+        if not isinstance(point, list) or len(point) != 2 or any(type(n) is not int for n in point):
+            raise Error('进度回执格式错误')
+        ms, moved = point
+        if not 0 < moved < 5 * 1024 * 1024 or moved < last_bytes or not last_ms < ms <= 90000:
+            raise Error('首片采样越界或未递增')
+        if last_ms:
+            intervals.append(ms - last_ms)
+        last_ms, last_bytes = point
+    # 缓冲时允许补报相同读数，但必须实测至少三个不同的分片内位置。
+    distinct = len({row[1] for row in samples})
+    if distinct < 3:
+        raise Error('首片缺少不同的实测字节数')
+    # 采样周期约 200 ms。系统批量发送时可多等几轮，1 秒补报允许少量调度误差。
+    typical = median(intervals)
+    if min(intervals) < 100 or not 150 <= typical <= 1050 or max(intervals) > 1150:
+        print('在途样本（毫秒，字节）', samples, flush=True)
+        raise Error('分片内进度回调间隔异常')
+    return dict(count=len(samples), distinct=distinct, median_ms=typical, max_interval_ms=max(intervals),
+                confirmed_bytes=0, elapsed_ms_and_bytes=samples)
+
+
 def stage(device, folder, run, mode, name, pids):
     # 按唯一轮次、阶段和进程号验收原子写入的回执，避免误把旧结果当成本次通过。
     path = folder / ('awsft-' + run + '-' + name + '.json')
@@ -88,15 +117,18 @@ def stage(device, folder, run, mode, name, pids):
         if time.monotonic() >= deadline:
             raise Error('等待模拟器应用回执超时')
         time.sleep(.25)
-    if path.is_symlink() or path.stat().st_size > 1024:
+    measure = mode == 'live' and name in ('up1', 'down1')
+    if path.is_symlink() or path.stat().st_size > (2048 if measure else 1024):
         raise Error('无效回执文件')
     row = json.loads(path.read_text())
     status = row.pop('status', None)
+    samples = row.pop('samples', None) if measure else None
     if row != dict(run=run, stage=name, pid=pid, mode=mode):
         raise Error('回执与本轮启动记录不符')
     path.unlink()
     if status != 'PASS':
         raise Error('未通过 ' + (status if status in FAILURES else 'unknown'))
+    return live_progress(samples) if measure else None
 
 
 def exercise(device, report):
@@ -109,7 +141,10 @@ def exercise(device, report):
         report['stages'].append(row)
         print(name, flush=True)
         try:
-            stage(device, folder, report['run'], mode, name, pids)
+            live = stage(device, folder, report['run'], mode, name, pids)
+            if live:
+                row['live'] = live
+                print(' 首片在途回调', live['count'], '中位间隔', live['median_ms'], 'ms', flush=True)
         except Error as exc:
             row['error'] = str(exc)
             print(' FAIL', exc, file=sys.stderr, flush=True)
@@ -133,9 +168,12 @@ def exercise(device, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build', action='store_true', help='先清理再由 Xcode 构建诊断应用及依赖')
-    parser.add_argument('--play', action='store_true', help='仅在公共 MinIO Play 上测试 64 KiB 合成数据')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--play', action='store_true', help='仅在公共 MinIO Play 上测试 64 KiB 合成数据')
+    mode.add_argument('--live', action='store_true', help='通过本机限速中继核对上传和下载的分片内进度')
     args = parser.parse_args()
-    report = dict(schema=1, platform='ios-simulator', model=MODEL, mode='play' if args.play else 'local',
+    report = dict(schema=1, platform='ios-simulator', model=MODEL,
+                  mode='play' if args.play else 'live' if args.live else 'local',
                   run=secrets.token_hex(16), start_utc=utc(), status='FAIL', stages=[])
     folder = OUT / 'checks'
     folder.mkdir(exist_ok=True, parents=True)
@@ -145,7 +183,13 @@ def main():
         device, report['ios'] = simulator()
         print(MODEL, 'Simulator', report['ios'], report['mode'], flush=True)
         with nullcontext() if args.play else fixture(report):
-            passed = exercise(device, report)
+            relay = nullcontext()
+            if args.live:
+                limiter = runpy.run_path(str(ROOT / 'scripts/ios_live.py'))
+                report['bytes_per_second_per_connection'] = limiter['RATE']
+                relay = limiter['throttle']()
+            with relay:
+                passed = exercise(device, report)
         if passed:
             report['status'] = 'PASS'
     except Error as exc:

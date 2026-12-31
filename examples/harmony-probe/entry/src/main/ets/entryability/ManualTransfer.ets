@@ -224,13 +224,13 @@ export class ManualTransfer {
 
   private progress(up: boolean, p: TransferQueueProgress): void {
     if (this.disposed) return;
-    const bytes = Number(p.confirmedBytes);
+    const bytes = Number(p.transferredBytes);
     if (up) this.view.sent = bytes;
     else this.view.received = bytes;
     this.view.speed = p.bytesPerSecond;
     this.view.remaining = p.remainingSeconds;
-    // 分片全部确认后，仍要等待远端合并或本地文件发布。
-    if (bytes === Number(p.totalBytes)) {
+    // 实时字节可能已达总量。等最后一片确认后，再显示合并或发布状态。
+    if (p.confirmedBytes === p.totalBytes) {
       this.view.status = up ? '正在确认上传结果' : '正在保存下载文件';
     } else {
       this.view.status = up ? '上传中' : '下载中';

@@ -25,6 +25,21 @@
 - 用稀疏文件在 96、2 GiB + 96、4 GiB + 96 三个字节偏移分别写入不同标记并回读。文件逻辑长度为 4,294,967,393 字节，实际分配小于 4 MiB。该测试覆盖 64 位偏移和长度传递，未全量传输 4 GiB 文件。
 - [复现步骤](../examples/android-probe/README.md#分别验证两种架构)。此次使用支持两种架构的真机，未覆盖仅支持 32 位的旧设备及其内存限制。
 
+## 分片内实时进度
+
+2026-12-31，三端原生诊断应用使用 13 MiB 合成文件和本机 RustFS 1.1.0。每条连接双向限速约 1 MiB/s。表中依次列出首个 5 MiB 分片确认前的不同读数个数、相邻采样间隔中位数和最长间隔，时间单位为毫秒。仅统计 `confirmedBytes = 0` 且 `0 < transferredBytes < 5242880` 的样本。报告中的 `callbacks` 只统计起点、分片确认与成功事件，在途样本单列在 `live`。
+
+| 环境 | 上传（个 / ms / ms） | 下载（个 / ms / ms） | 记录 |
+| --- | --- | --- | --- |
+| iOS 26.5，iPhone 17 Pro 模拟器 | 11 / 405.5 / 610 | 27 / 203 / 206 | [原始记录](evidence/ios/live.json) |
+| Android，CMR-W09，armeabi-v7a | 4 / 802 / 802 | 27 / 201 / 202 | [原始记录](evidence/android/live-armeabi-v7a.json) |
+| Android，CMR-W09，arm64-v8a | 4 / 801 / 801 | 27 / 201 / 202 | [原始记录](evidence/android/live-arm64-v8a.json) |
+| HarmonyOS，ADY-AL10 | 4 / 801 / 802 | 29 / 200.5 / 203 | [原始记录](evidence/harmony/live.json) |
+
+- 三端均在上传、下载首片确认后暂停，重启诊断应用，复用断点完成余下两片，校验文件并清理。首片内时间只反映本轮原生测量。JS 线程调度、系统缓冲和网络状况会改变送达间隔。
+- iOS 使用 `python3 -B scripts/test-ios.py --live` 在本机模拟器上复测。Android 和 HarmonyOS 使用临时设备回环中继，避免 USB 隧道预先缓存整片上传数据。Android 复用原诊断 APK，HarmonyOS 使用另含限速中继的临时诊断 HAP，核对其中原生库与诊断 HAR 完全一致，测试后恢复普通 HAP。中继仅供测量，未随 SDK 发布。
+- 上传读数表示提交给 HTTP 发送层的正文，等待服务器响应时可能提前到达整片长度。下载读数表示已收到的分段正文。重试时在途字节数可以回退，断点只使用已确认量。判断成功应检查 `completed`。
+
 ## 复现与边界
 
 - [手机界面复现步骤](../README.md#手机点击验证)。HarmonyOS 另见[原生测试记录](harmony-results.md)，Android 可用 `python3 -B scripts/test-android.py --p0` 检查进程恢复等场景。

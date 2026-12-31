@@ -12,7 +12,7 @@ final class TransferPanel {
 
     Stage stage = Stage.EMPTY;
     String name;
-    long total, confirmed;
+    long total, transferred, confirmed;
     Double speed;
     Long seconds;
     int note;
@@ -55,7 +55,7 @@ final class TransferPanel {
 
     void start(Stage value) {
         stage = value;
-        confirmed = 0;
+        transferred = confirmed = 0;
         speed = null;
         seconds = null;
         if (value == Stage.PREPARING || value == Stage.EMPTY) {
@@ -64,17 +64,18 @@ final class TransferPanel {
         }
     }
 
-    void progress(boolean upload, long bytes, Double rate, Long eta) {
-        // 回调是累计确认量，恢复时可复用之前的分片。即便已全部确认，仍需等待 SDK 完成。
-        confirmed = bytes;
+    void progress(boolean upload, long transferredBytes, long confirmedBytes, Double rate, Long eta) {
+        // 在途字节推动进度条，重试时允许回退。只有分片都已确认后才显示合并或发布。
+        transferred = transferredBytes;
+        confirmed = confirmedBytes;
         speed = rate;
         seconds = eta;
-        if (bytes == total) stage = upload ? Stage.MERGING : Stage.PUBLISHING;
+        if (confirmed == total) stage = upload ? Stage.MERGING : Stage.PUBLISHING;
         else stage = upload ? Stage.UPLOADING : Stage.DOWNLOADING;
     }
 
     int permille() {
-        return total > 0 ? (int) (confirmed * 1000 / total) : 0;
+        return total > 0 ? (int) (transferred * 1000 / total) : 0;
     }
 
     /** 使用二进制单位，保证与 SDK 的分片配置一致。 */

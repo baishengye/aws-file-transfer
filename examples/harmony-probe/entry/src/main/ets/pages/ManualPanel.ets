@@ -212,7 +212,7 @@ export struct ManualPanel {
       this.destination()
       this.sourceCard()
       this.transferCard()
-      Text('进度按已确认的分片更新。下载仅写入应用私有目录，校验通过后尝试清理，不改动原文件。')
+      Text('进度包含在途字节，重试时可能回退。下载仅写入应用私有目录，校验通过后尝试清理，不改动原文件。')
         .fontSize(13).lineHeight(20).fontColor(MUTED).width('100%')
     }.width('100%')
   }

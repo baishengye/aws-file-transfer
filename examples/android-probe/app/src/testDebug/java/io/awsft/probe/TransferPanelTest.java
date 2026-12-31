@@ -66,20 +66,38 @@ public final class TransferPanelTest {
     @Test public void progressIsCumulativeAndFullBytesAloneDoNotUnlockSuccess() {
         TransferPanel ui = new TransferPanel();
         ui.total = 13 * MIB;
-        ui.progress(true, 5 * MIB, null, null);
+        ui.progress(true, 5 * MIB, 5 * MIB, null, null);
         assertEquals(384, ui.permille());
-        ui.progress(true, 10 * MIB, 5.0 * MIB, 1L);
+        ui.progress(true, 10 * MIB, 10 * MIB, 5.0 * MIB, 1L);
         assertEquals(769, ui.permille());
         assertEquals(Long.valueOf(1L), ui.seconds);
-        ui.progress(true, 13 * MIB, null, null);
+        ui.progress(true, 13 * MIB, 13 * MIB, null, null);
         assertEquals(1000, ui.permille());
         assertEquals(Stage.MERGING, ui.stage);
         assertFalse(ui.canDownload());
         ui.start(Stage.CONNECTING);
         assertEquals(0, ui.permille());
-        ui.progress(false, 13 * MIB, null, null);
+        ui.progress(false, 13 * MIB, 13 * MIB, null, null);
         assertEquals(Stage.PUBLISHING, ui.stage);
         assertTrue(ui.busy());
+    }
+
+    @Test public void liveBytesMoveBeforeConfirmationAndCanRollBackOnRetry() {
+        for (boolean upload : new boolean[] {true, false}) {
+            TransferPanel ui = new TransferPanel();
+            ui.total = 10 * MIB;
+            ui.progress(upload, 7 * MIB, 5 * MIB, 2.0 * MIB, 2L);
+            assertEquals(700, ui.permille());
+            assertEquals(5 * MIB, ui.confirmed);
+            ui.progress(upload, 5 * MIB, 5 * MIB, null, null);
+            assertEquals(500, ui.permille());
+            ui.progress(upload, ui.total, 5 * MIB, null, null);
+            assertEquals(1000, ui.permille());
+            assertEquals(upload ? Stage.UPLOADING : Stage.DOWNLOADING, ui.stage);
+            assertFalse(ui.canDownload());
+            ui.progress(upload, ui.total, ui.total, null, null);
+            assertEquals(upload ? Stage.MERGING : Stage.PUBLISHING, ui.stage);
+        }
     }
 
     @Test public void failedRequestsCanRetryOnlyTheirOwnDirection() {
@@ -106,7 +124,7 @@ public final class TransferPanelTest {
             TransferPanel ui = new TransferPanel();
             ui.name = "example.bin";
             ui.total = 50000 * MIB;
-            ui.progress(false, ui.total, 1.0, 0L);
+            ui.progress(false, ui.total, ui.total, 1.0, 0L);
             assertEquals(1000, ui.permille());
             ui.start(value);
             assertNull(ui.name);

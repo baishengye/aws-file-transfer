@@ -26,9 +26,10 @@ function checkMeter(samples: TransferQueueProgress[], start: number): boolean {
   if (samples.length < 3 || samples[0].confirmedBytes !== start.toString() ||
     samples[0].bytesPerSecond !== null || samples[0].remainingSeconds !== null) return false;
   const last = samples[samples.length - 1];
-  if (!last.completed || last.confirmedBytes !== SIZE.toString() || last.remainingSeconds !== 0) return false;
-  return samples.some((p: TransferQueueProgress): boolean => Number(p.confirmedBytes) > start &&
-    Number(p.confirmedBytes) < SIZE && p.bytesPerSecond !== null && p.bytesPerSecond > 0 &&
+  if (!last.completed || last.confirmedBytes !== SIZE.toString() || last.transferredBytes !== last.confirmedBytes ||
+    last.remainingSeconds !== 0) return false;
+  return samples.some((p: TransferQueueProgress): boolean => Number(p.transferredBytes) > start &&
+    Number(p.transferredBytes) < SIZE && p.bytesPerSecond !== null && p.bytesPerSecond > 0 &&
     p.remainingSeconds !== null && p.remainingSeconds > 0);
 }
 

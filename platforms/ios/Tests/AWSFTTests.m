@@ -55,6 +55,9 @@
     NSDictionary *paused = [AWSFTTransfer store:@"pause" options:self.options error:nil];
     XCTAssertEqualObjects(paused[@"intent"], @"pause");
     XCTAssertEqualObjects(paused[@"totalBytes"], @"123");
+    // 重新打开任务库只读取可恢复的字节数，不会把先前的在途数据当成断点。
+    XCTAssertEqualObjects(paused[@"confirmedBytes"], @"0");
+    XCTAssertNil(paused[@"transferredBytes"]);
     NSMutableDictionary *other = self.options.mutableCopy;
     other[@"scope"] = @"account-b";
     XCTAssertEqualObjects([AWSFTTransfer store:@"unfinished" options:other error:nil], @[]);
@@ -82,6 +85,8 @@
     XCTAssertEqualObjects(error.localizedDescription, @"FT_EXPIRED");
     XCTAssertEqual(events.count, 1u);
     XCTAssertEqualObjects(events.firstObject[@"completed"], @NO);
+    XCTAssertEqualObjects(events.firstObject[@"confirmedBytes"], @"0");
+    XCTAssertEqualObjects(events.firstObject[@"transferredBytes"], @"0");
     XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:file.path]);
 }
 

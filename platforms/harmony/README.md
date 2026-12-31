@@ -55,7 +55,7 @@ async function uploadBatch(directory: string, taskId: string, target: S3Target,
 
 ### 上传和下载进度回调
 
-两种方向都可以在调用时传入 `onProgress`。既有调用不传回调仍可使用。总字节数和已确认字节数用十进制字符串表示。回调在 ArkTS 线程执行，请只做轻量的界面更新。请勿把整个事件、凭证或文件引用写到日志。
+两种方向都可以在调用时传入 `onProgress`。既有调用不传回调仍可使用。分片内有进展时约每 200 毫秒通知一次，起点、整片确认和最终完成另外通知。传输较快时可能只收到这些关键通知。各项字节数均为十进制字符串。回调在 ArkTS 线程执行，请只做轻量的界面更新。请勿把整个事件、凭证或文件引用写到日志。等待分片期间若字节数没有变化，约每秒补报一次原值。
 
 ```ts
 import { ResumableTransfer, S3Target, TransferOptions, TransferProgress } from 'aws-s3-file-transfer'
@@ -64,7 +64,7 @@ async function transferBoth(target: S3Target, fd: number,
   upload: TransferOptions, download: TransferOptions,
   update: (percent: number, completed: boolean) => void): Promise<void> {
   const progress = (value: TransferProgress): void => {
-    const percent = Math.floor(Number(value.confirmedBytes) * 100 / Number(value.totalBytes))
+    const percent = Math.floor(Number(value.transferredBytes) * 100 / Number(value.totalBytes))
     update(percent, value.completed)
   }
   // 上传、下载分别使用不同任务 ID。分批传输只在上传完成后才能开始下载。
@@ -73,7 +73,7 @@ async function transferBoth(target: S3Target, fd: number,
 }
 ```
 
-13 MiB 文件按 5 MiB 分片、首片后暂停的回调顺序如下。上传和下载使用相同语义。可用浏览器[逐步回看真机流程](../../docs/harmony-flow.html)，或查看[诊断应用如何处理回调、暂停、恢复与结果确认](../../examples/harmony-probe/entry/src/main/ets/entryability/MultipartTest.ets)。
+下表列出 13 MiB 文件按 5 MiB 分片、首片后暂停时的关键通知，省略分片内的进度。上传和下载使用相同语义。可用浏览器[逐步回看真机流程](../../docs/harmony-flow.html)，或查看[诊断应用如何处理回调、暂停、恢复与结果确认](../../examples/harmony-probe/entry/src/main/ets/entryability/MultipartTest.ets)。
 
 | 时机 | 已确认 | `completed` |
 | --- | ---: | --- |
@@ -84,7 +84,9 @@ async function transferBoth(target: S3Target, fd: number,
 | 最后一片确认，等待合并或发布 | 13 MiB | false |
 | 合并或发布成功且已记入任务库 | 13 MiB | true |
 
-直接使用 `confirmedBytes` 更新界面，禁止对每次回调的数值求和。续传时远端遗失片或临时文件损坏可能使可复用字节减少。只在 `completed` 为 true 时显示成功，失败由 Promise 拒绝通知。统计不含正在传输的半片。ArkTS 忙时原生桥可能合并中间快照，Promise 结束后不再调用本次回调。
+- 用 `transferredBytes` 更新界面。它是已确认的字节数加上当前在途分片的进度，重试时可能回退。切勿对多次回调的值求和。
+- `confirmedBytes` 只计算已入库分片，断点恢复会重新核对这些分片。即使界面字节数达到总量，也要等 `completed` 为 true 才显示成功。失败由 Promise 拒绝通知。
+- ArkTS 线程忙时原生桥可能合并中间快照。Promise 结束后不再调用本次回调。
 
 使用 `TransferClient` 时可以在续签函数后再传单任务回调，也可以按实例订阅。下例使用订阅收集该实例的全部进度。调用返回的函数可单独退订，客户端关闭时也会清空订阅。
 
@@ -124,7 +126,7 @@ async function fetchReport(target: S3Target, options: TransferOptions,
 
 ### 任务队列和恢复
 
-需要排队时使用 `new TransferQueue()`。同一实例按入队顺序分配两个并发名额，每个任务按 `concurrency` 占用一个或两个名额。调用 `upload` 或 `download` 时设置 `maxParts: 0`。进度中的 `bytesPerSecond` 和 `remainingSeconds` 根据本轮新增的已确认字节估算，缺少数据时为 null。上传源 fd 从入队到 Promise 结束均须保持有效。
+需要排队时使用 `new TransferQueue()`。同一实例按入队顺序分配两个并发名额，每个任务按 `concurrency` 占用一个或两个名额。调用 `upload` 或 `download` 时设置 `maxParts: 0`。进度中的 `bytesPerSecond` 和 `remainingSeconds` 根据本轮新增的传输字节估算，计入在途进度。重试回退时重新计时，缺少数据时为 null。上传源 fd 从入队到 Promise 结束均须保持有效。
 
 `cancelQueued(directory, scope, taskId)` 仅撤回等待中的任务。尚未启动的队列项只保存在内存中。进程重启后调用 `recoverable(directory, scope)` 可筛选已入库且允许运行的任务，宿主重新获取授权、打开原文件并提交。暂停、取消和合并结果待核实的上传不会自动继续。参见[真机队列示例](../../examples/harmony-probe/entry/src/main/ets/entryability/QueueTest.ets)。
 

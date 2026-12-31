@@ -73,12 +73,12 @@ static NSString *Advice(NSError *error) {
     return @"请求未完成，请检查服务和网络后重试。";
 }
 
-/// 以已确认字节计算速度，恢复起点和重新核验丢弃的分片不计入本次速度。
+/// 速度和剩余时间跟随分片内的传输量。恢复时排除原断点，重试回退时重新采样。
 static AWSFTProgress Observe(BOOL upload, ManualUpdate update) {
     __block int64_t base = -1, previous = -1;
     __block NSTimeInterval start = 0;
     return ^(NSDictionary *progress) {
-        int64_t bytes = [progress[@"confirmedBytes"] longLongValue];
+        int64_t bytes = [progress[@"transferredBytes"] longLongValue];
         NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
         if (base < 0 || bytes < previous) {
             base = bytes;
@@ -87,8 +87,10 @@ static AWSFTProgress Observe(BOOL upload, ManualUpdate update) {
         previous = bytes;
         double speed = now > start && bytes > base ? (bytes - base) / (now - start) : -1;
         NSString *status = upload ? @"上传中" : @"下载中";
-        if (bytes == [progress[@"totalBytes"] longLongValue])
+        if (bytes == [progress[@"totalBytes"] longLongValue]) {
+            // 所有在途数据都已送出或收到，仍需等待分片确认、合并或文件发布。
             status = upload ? @"正在确认上传结果" : @"正在保存下载文件";
+        }
         update(status, bytes, speed);
     };
 }

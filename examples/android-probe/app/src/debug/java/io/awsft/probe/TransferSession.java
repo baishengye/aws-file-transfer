@@ -102,7 +102,7 @@ final class TransferSession {
                                 upload ? Stage.UPLOADING : Stage.DOWNLOADING,
                                 verifyOnly ? R.string.hash_help : R.string.part_help)),
                         sample -> main.post(() -> {
-                            panel.progress(upload, sample.progress.confirmedBytes,
+                            panel.progress(upload, sample.progress.transferredBytes, sample.progress.confirmedBytes,
                                     sample.bytesPerSecond, sample.remainingSeconds);
                             update();
                         }));
@@ -112,6 +112,9 @@ final class TransferSession {
                 boolean uncertain = verifyOnly || (upload && cause != null && "FT_UNCERTAIN".equals(cause.getMessage()));
                 boolean changed = cause != null && "FT_CHANGED".equals(cause.getMessage());
                 main.post(() -> {
+                    // 失败退出时清除尚未确认的在途字节及速度，避免把失效的读数当作断点。
+                    panel.transferred = panel.confirmed;
+                    panel.speed = null;
                     panel.seconds = null;
                     if (uncertain) state(Stage.UNCERTAIN, R.string.uncertain_help);
                     else if (changed) state(Stage.SOURCE_FAILED, R.string.changed);
@@ -126,7 +129,7 @@ final class TransferSession {
                 return;
             }
             main.post(() -> {
-                panel.confirmed = panel.total;
+                panel.transferred = panel.confirmed = panel.total;
                 panel.seconds = 0L;
                 state(upload ? Stage.UPLOADED : Stage.VERIFYING,
                         upload ? R.string.download_help : R.string.hash_help);

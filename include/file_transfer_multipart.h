@@ -51,13 +51,15 @@ typedef struct {
     uint32_t completed;         /**< 1 表示远端已合并或本地已发布，0 表示还有缺片。 */
     uint32_t peak_in_flight;    /**< 实测 HTTP 请求的并发峰值。无完整采样时为 0。 */
     char etag[256];             /**< 完成时返回带双引号的对象 ETag，未完成时为空。 */
+    uint64_t transferred_bytes; /**< 已确认 + 在途字节。上传为交给 HTTP 发送层，下载为已收到的正文。重试可回退，不用于恢复。 */
 } ft_transfer_progress;
 
 /**
- * @brief 分片传输的已确认进度回调，运行在调用传输函数的工作线程。
+ * @brief 分片传输的实时进度回调，运行在调用传输函数的工作线程。
  * @param[in] progress 仅在回调期间有效，保留时请复制。不会包含文件内容或凭证。
  * @param[in] user_data 调用方提供的上下文，需保持有效直到传输函数返回。
- * @note 进度依据已提交的回执。最后一片确认时 completed 仍为 0，只有合并或发布成功才为 1。
+ * @note 分片传输中约每 200 毫秒采样，有变化就通知，无变化时约每秒补报原值。起点、分片确认、成功完成立即通知。
+ *       进度展示用 transferred_bytes，断点用 confirmed_bytes。最后一片确认时 completed 仍为 0，只有合并或发布成功才为 1。
  *       请快速返回，禁止跨 C 边界抛异常。函数返回后不会再回调。
  */
 typedef void (*ft_progress_callback)(const ft_transfer_progress *progress, void *user_data);
@@ -82,7 +84,7 @@ FT_PUBLIC ft_status ft_s3_upload_fd(const ft_s3_target *target, int fd, const ft
  * @param[in] target 存储目标和上传授权。
  * @param[in] fd 保持有效的只读源文件描述符。
  * @param[in] options 原任务标识、分片大小及本次调度设置。
- * @param[in] callback 可空的 ft_progress_callback，按已确认字节报告进度。
+ * @param[in] callback 可空的 ft_progress_callback，报告发送进度和已确认断点。
  * @param[in] user_data 传给回调的上下文，可为空。
  * @param[out] out 已初始化的进度缓冲区。
  * @return 同 ft_s3_upload_fd。失败时可能已有部分进度回调，使用函数返回码判定本次结果。
@@ -127,7 +129,7 @@ FT_PUBLIC ft_status ft_s3_download_file(const ft_s3_target *target, const char *
  * @param[in] target 存储目标和条件读取授权。
  * @param[in] destination 应用私有目录中的目标文件名。
  * @param[in] options 原任务标识、分片大小及本次调度设置。
- * @param[in] callback 可空的 ft_progress_callback，按恢复起点、已提交区间、发布成功的顺序调用。
+ * @param[in] callback 可空的 ft_progress_callback，报告接收进度、已提交区间和最终发布结果。
  * @param[in] user_data 传给回调的上下文，可为空。
  * @param[out] out 已初始化的进度缓冲区。
  * @return 同 ft_s3_download_file。失败时不得将最后一次已确认字节数视为成功。

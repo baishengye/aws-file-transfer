@@ -1,0 +1,217 @@
+{
+  "schema": 1,
+  "platform": "android",
+  "scope": "p0",
+  "start_utc": "2026-12-31T02:03:30+00:00",
+  "status": "PASS",
+  "stages": [
+    {
+      "stage": "up1",
+      "status": "PASS",
+      "start_utc": "2026-12-31T02:03:35+00:00",
+      "detail": "bytes=5242880 sent=1 reused=0 complete=0 sts=1 paused=1 callbacks=2 initial=0",
+      "process_bits": 64,
+      "live": {
+        "count": 4,
+        "distinct": 4,
+        "median_ms": 801,
+        "max_interval_ms": 801,
+        "confirmed_bytes": 0,
+        "elapsed_ms_and_bytes": [
+          [
+            369,
+            2292713
+          ],
+          [
+            1170,
+            3062761
+          ],
+          [
+            1970,
+            3832809
+          ],
+          [
+            2771,
+            4602857
+          ]
+        ]
+      }
+    },
+    {
+      "stage": "up2",
+      "status": "PASS",
+      "start_utc": "2026-12-31T02:03:44+00:00",
+      "detail": "bytes=13631488 sent=2 reused=1 complete=1 sts=1 resumed=1 callbacks=4 initial=5242880 final=1",
+      "process_bits": 64
+    },
+    {
+      "stage": "down1",
+      "status": "PASS",
+      "start_utc": "2026-12-31T02:03:51+00:00",
+      "detail": "bytes=5242880 sent=1 reused=0 complete=0 sts=1 paused=1 callbacks=2 initial=0",
+      "process_bits": 64,
+      "live": {
+        "count": 27,
+        "distinct": 27,
+        "median_ms": 201.0,
+        "max_interval_ms": 202,
+        "confirmed_bytes": 0,
+        "elapsed_ms_and_bytes": [
+          [
+            265,
+            146947
+          ],
+          [
+            467,
+            359939
+          ],
+          [
+            668,
+            556547
+          ],
+          [
+            868,
+            753155
+          ],
+          [
+            1068,
+            966147
+          ],
+          [
+            1269,
+            1162755
+          ],
+          [
+            1470,
+            1359363
+          ],
+          [
+            1671,
+            1539587
+          ],
+          [
+            1873,
+            1736195
+          ],
+          [
+            2073,
+            1932803
+          ],
+          [
+            2274,
+            2113027
+          ],
+          [
+            2475,
+            2326019
+          ],
+          [
+            2676,
+            2506243
+          ],
+          [
+            2877,
+            2702851
+          ],
+          [
+            3077,
+            2899459
+          ],
+          [
+            3279,
+            3096067
+          ],
+          [
+            3479,
+            3292675
+          ],
+          [
+            3680,
+            3489283
+          ],
+          [
+            3881,
+            3669507
+          ],
+          [
+            4083,
+            3866115
+          ],
+          [
+            4284,
+            4046339
+          ],
+          [
+            4484,
+            4259331
+          ],
+          [
+            4685,
+            4439555
+          ],
+          [
+            4886,
+            4636163
+          ],
+          [
+            5087,
+            4816387
+          ],
+          [
+            5288,
+            5012995
+          ],
+          [
+            5488,
+            5209603
+          ]
+        ]
+      }
+    },
+    {
+      "stage": "down2",
+      "status": "PASS",
+      "start_utc": "2026-12-31T02:03:59+00:00",
+      "detail": "bytes=13631488 sent=2 reused=1 complete=1 sts=1 resumed=1 callbacks=4 initial=5242880 final=1 verified=13631488 ack=2",
+      "process_bits": 64
+    },
+    {
+      "stage": "p0",
+      "status": "PASS",
+      "start_utc": "2026-12-31T02:04:07+00:00",
+      "counts": {
+        "ignored": 1,
+        "expired": 2,
+        "denied": 1,
+        "drop": 1,
+        "recovered": 3,
+        "renewed": 3
+      },
+      "detail": "assets=4 small=65536 stale=1 canceled=1 meters=2 refreshes=1 recovered=3 verified=13631488 off_t=64 sparse=4294967393",
+      "process_bits": 64
+    },
+    {
+      "stage": "cleanup",
+      "status": "PASS",
+      "start_utc": "2026-12-31T02:04:13+00:00",
+      "detail": "deleted=404 local=1",
+      "process_bits": 64
+    }
+  ],
+  "packaged_abis": [
+    "arm64-v8a",
+    "armeabi-v7a"
+  ],
+  "aar_sha256": "eb10ed90cb52ac8a0e0cb2ee611c1f71a71383fb30d3501ab0e0a379019c729f",
+  "apk_sha256": "1567aaaccc2a03529211a46c5c6b9ea0528155d931302638f45183e021752a41",
+  "signature_verified": true,
+  "native_verified": true,
+  "model": "CMR-W09",
+  "api": "28",
+  "abi": "arm64-v8a",
+  "installed_verified": true,
+  "rustfs_version": "1.1.0",
+  "end_utc": "2026-12-31T02:04:14+00:00",
+  "bytes_per_second_per_connection": 1048576,
+  "relay": "device-loopback"
+}

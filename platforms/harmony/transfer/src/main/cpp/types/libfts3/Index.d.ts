@@ -54,11 +54,13 @@ export interface TransferOptions {
   readonly maxParts: number;
 }
 
-/** 本次分片传输结束时的进度。两个字节数字段用十进制字符串保留 64 位整数精度。 */
+/** 分片传输进度。字节数以十进制字符串保留 64 位整数精度。 */
 export interface TransferProgress {
   /** 任务的总字节数。 */
   readonly totalBytes: string;
-  /** 截至本次调用结束，所有已确认分片的字节数之和。 */
+  /** 当前已确认字节与在途字节总和。用于界面展示，重试时可能回退，不能用作断点。 */
+  readonly transferredBytes: string;
+  /** 已写入任务库的分片回执对应的字节数之和。 */
   readonly confirmedBytes: string;
   /** 本次调用实际传输的片数。 */
   readonly transferredParts: number;
@@ -107,7 +109,7 @@ export const get: (target: S3Target, fd: number, expectedETag: string, caDirecto
  * @param fd 支持按偏移读取的普通文件描述符。
  * @param options 本次传输的任务标识和调度参数。
  * @param caDirectory ArkTS 包装层取得的系统 CA 目录绝对路径。
- * @param onProgress 可选的分片进度通知，数据已写入任务库。
+ * @param onProgress 可选进度回调。片内有进展时约每 200 毫秒通知一次，分片确认及任务成功时另行通知。
  * @returns Promise 返回进度。合并结果无法确认时以 FT_UNCERTAIN 拒绝。
  */
 export const upload: (target: S3Target, fd: number, options: TransferOptions, caDirectory: string,
@@ -128,7 +130,7 @@ export const verifyUpload: (target: S3Target, fd: number, options: TransferOptio
  * @param destination 应用私有目录下尚不存在的单个文件名。
  * @param options 本次传输的任务标识和调度参数。
  * @param caDirectory ArkTS 包装层取得的系统 CA 目录绝对路径。
- * @param onProgress 可选的分片进度通知，数据已写入任务库。
+ * @param onProgress 可选进度回调。片内有进展时约每 200 毫秒通知一次，分片确认及任务成功时另行通知。
  * @returns Promise 返回进度。参数不合法时以 FT_INVALID 拒绝。
  */
 export const download: (target: S3Target, destination: string, options: TransferOptions, caDirectory: string,

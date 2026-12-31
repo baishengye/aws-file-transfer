@@ -128,7 +128,8 @@ RequestClient::~RequestClient() = default;
 Response RequestClient::request(const std::string& operation, const std::string& method,
                                 const std::string& path, const std::string& body,
                                 const std::string& range, const std::string& ifMatch,
-                                bool anonymous, bool assume) const {
+                                bool anonymous, bool assume, std::atomic<uint32_t>* transferred) const {
+    assert(!transferred);
     assert(!requests.empty());
     auto step = std::move(requests.front());
     requests.pop_front();

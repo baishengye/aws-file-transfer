@@ -1,4 +1,6 @@
 #pragma once
+#include <atomic>
+#include <cstdint>
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -39,7 +41,8 @@ public:
     Response request(const std::string& operation, const std::string& method,
                      const std::string& path, const std::string& body = {},
                      const std::string& range = {}, const std::string& ifMatch = {},
-                     bool anonymous = false, bool assume = false) const;
+                     bool anonymous = false, bool assume = false,
+                     std::atomic<uint32_t>* transferred = nullptr) const;
 
 private:
     struct Impl;

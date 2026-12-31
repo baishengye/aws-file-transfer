@@ -130,7 +130,7 @@ def verify():
 def metadata(base, vendor, sources):
     # 附带上游许可和修改说明。iOS 使用系统 TLS，不包含 aws-lc 和 s2n。
     notices = ['AWS CRT dependencies for iOS',
-               'The aws-c-s3 receive path is modified to bound response sizes.']
+               'The aws-c-s3 HTTP paths are modified to bound response sizes and report upload and download progress.']
     for name in MODULES:
         folder = base / 'deps' / name
         notices.append(f"===== {name} {sources[name]['revision']} =====")
@@ -147,7 +147,7 @@ def metadata(base, vendor, sources):
         'iosMinimum': '15.0',
         'xcode': output('xcodebuild', '-version').splitlines()[0],
         'sources': sources,
-        'patchSha256': {name: digest(LOCK / name) for name in ('limit.cmake', 'response_limit.inc')},
+        'patchSha256': {name: digest(LOCK / name) for name in ('limit.cmake', 'response_limit.inc', 'transfer_progress.inc')},
         'sha256': {path.relative_to(vendor).as_posix(): digest(path)
                    for path in sorted(vendor.rglob('*')) if path.is_file() and path.name != 'manifest.json'},
     }

@@ -70,7 +70,15 @@ static void roundTrip(NSDictionary *target, NSURL *source, NSString *directory,
 | `concurrency` | 同一任务同时在途的分片数上限，整数 1 或 2。 |
 | `maxParts` | 每次新增传输的片数上限，整数 1 至 10000。0 表示本次处理所有缺片。 |
 
-进度字典和成功返回值都包含 `totalBytes`、`confirmedBytes` 两个十进制字符串，以及 `transferredParts`、`reusedParts`、`peakInFlight`、`completed` 和 `etag`。有效进度来自已提交的分片回执。最后一片确认时仍可能处于合并或发布阶段，必须等 `completed` 为真才算成功。若已用完本次片数预算且未完成，继续调用同一接口即可。
+分片上传和分段下载共用进度字典。传输量变化时，分片内约每 200 毫秒回调一次。开始或恢复、分片确认和任务完成会单独通知。很快完成的请求可能没有中间采样。等待分片期间若字节数没有变化，约每秒补报一次原值。
+
+| 字节字段 | 含义 |
+| --- | --- |
+| `totalBytes` | 文件总长度。 |
+| `transferredBytes` | 已确认字节加在途字节，用于进度条和速度估算。重试时可能回退，此时重新开始测速。 |
+| `confirmedBytes` | 已提交回执的字节数，用于断点恢复。 |
+
+三个字段均为十进制字符串。进度字典和成功返回值还包含 `transferredParts`、`reusedParts`、`peakInFlight`、`completed` 和 `etag`。传输量达到 100% 后仍需等待回执、合并或文件发布，以 `completed` 为真判断成功。若已用完本次片数预算且未完成，继续调用同一接口即可。
 
 ## 任务控制和恢复
 
@@ -94,4 +102,4 @@ static void roundTrip(NSDictionary *target, NSURL *source, NSString *directory,
 
 ## 零字节和小对象
 
-`put:source:progress:error:` 和 `get:destination:expectedETag:progress:error:` 适用于 0 至 8 MiB 的整文件请求，无断点任务。响应正文或请求正文会完整缓存在内存。成功结果含数字 `bytes`、`httpStatus` 和带双引号的字符串 `etag`。把上传的 `etag` 原样传给条件下载，目标须为尚不存在的私有临时文件 URL，成功后由宿主发布。回调在开始时给出 `totalBytes = NSNull`、`confirmedBytes = "0"`。成功后给出完整字节数和 `completed = YES`。零字节文件同样依靠 `completed` 判断结果。
+`put:source:progress:error:` 和 `get:destination:expectedETag:progress:error:` 适用于 0 至 8 MiB 的整文件请求，无断点任务。响应正文或请求正文会完整缓存在内存。成功结果含数字 `bytes`、`httpStatus` 和带双引号的字符串 `etag`。把上传的 `etag` 原样传给条件下载，目标须为尚不存在的私有临时文件 URL，成功后由宿主发布。整文件接口仅在开始和成功时回调。开始时 `totalBytes = NSNull`，`transferredBytes`、`confirmedBytes` 均为 `"0"`。成功后给出完整字节数和 `completed = YES`。零字节文件同样依靠 `completed` 判断结果。

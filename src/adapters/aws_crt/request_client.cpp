@@ -63,12 +63,20 @@ struct Timing {
 struct Call {
     Timing& timing;
     bool ranged;
+    std::atomic<uint32_t>* transferred;
     std::mutex mutex;
     std::condition_variable changed;
     bool finished = false;
     bool shutdown = false;
     Response response;
 };
+
+// DEFAULT 请求通常只在结束时汇报整个响应体。仅累加私有 CRT 流钩子的增量，忽略其原有汇总。
+void onProgress(aws_s3_meta_request*, const aws_s3_meta_request_progress* value, void* data) {
+    if (value->content_length || !value->bytes_transferred) return;
+    auto& call = *static_cast<Call*>(data);
+    call.transferred->fetch_add(static_cast<uint32_t>(value->bytes_transferred), std::memory_order_relaxed);
+}
 
 void onTelemetry(aws_s3_meta_request*, aws_s3_request_metrics* metrics, void* data) {
     auto& call = *static_cast<Call*>(data);
@@ -300,7 +308,8 @@ std::size_t RequestClient::peakInFlight() const {
 
 Response RequestClient::request(const std::string& operation, const std::string& method,
                             const std::string& path, const std::string& body,
-                            const std::string& range, const std::string& ifMatch, bool anonymous, bool assume) const {
+                            const std::string& range, const std::string& ifMatch, bool anonymous, bool assume,
+                            std::atomic<uint32_t>* transferred) const {
     if (!impl_) return failed(AWS_ERROR_INVALID_ARGUMENT);
     if (impl_->error) return failed(impl_->error);
     if (path.empty() || path.find_first_of("\r\n") != std::string::npos ||
@@ -341,7 +350,7 @@ Response RequestClient::request(const std::string& operation, const std::string&
         signing.signed_body_value = aws_byte_cursor_from_buf(&hexBuf);
     }
 
-    Call call{impl_->timing, !range.empty()};
+    Call call{impl_->timing, !range.empty(), transferred};
     aws_s3_meta_request_options options{};
     options.type = AWS_S3_META_REQUEST_TYPE_DEFAULT;
     options.operation_name = bytes(operation);
@@ -351,6 +360,7 @@ Response RequestClient::request(const std::string& operation, const std::string&
     if (!body.empty()) options.request_body = payload;
     options.user_data = &call;
     options.telemetry_callback = onTelemetry;
+    if (transferred) options.progress_callback = onProgress;
     options.headers_callback = onHeaders;
     options.body_callback = onBody;
     options.finish_callback = onFinish;

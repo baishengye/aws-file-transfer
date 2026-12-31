@@ -4,6 +4,9 @@
 #include "ports/object_request.h"
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,6 +38,8 @@ constexpr char session[] = "upload-A", object[] = "remote/object", destination[]
 constexpr char path[] = "/fixture-bucket/docs/data%20%2B%25";
 // 核实请求只拿到不透明的版本号，不能根据源文件摘要猜测远端内容。
 constexpr char verifiedTag[] = "\"opaque-version-3\"";
+constexpr uint32_t legacySize = offsetof(ft_transfer_progress, transferred_bytes);
+constexpr uint64_t canary = 0xdeadbeef12345678ULL;
 
 // 数据和上传会话保存在本用例的 remote 子目录，下一进程必须复用原会话。
 bool exists(const string& name) { return access(name.c_str(), F_OK) == 0; }
@@ -55,8 +60,59 @@ void save(const string& name, const string& data) {
 string partPath(uint32_t n) { return "remote/" + std::to_string(n); }
 string etag(const string& data) { return "\"" + ft::mp::digest(data).substr(0, 32) + "\""; }
 
+// 测试传输端等待调度线程真正观察到指定读数，再推进下一步。避免靠 sleep 猜测采样时机。
+struct LiveSequence {
+    std::mutex lock;
+    std::condition_variable changed;
+    uint64_t confirmed = 0, transferred = 0;
+    unsigned firstSamples = 0;
+
+    void await(uint64_t savedMiB, uint64_t liveMiB) {
+        std::unique_lock<std::mutex> guard(lock);
+        CHECK(changed.wait_for(guard, std::chrono::seconds(5), [&] {
+            return confirmed == savedMiB * MiB && transferred == liveMiB * MiB;
+        }));
+    }
+
+    void received(const ft_transfer_progress& event) {
+        std::lock_guard<std::mutex> guard(lock);
+        confirmed = event.confirmed_bytes;
+        transferred = event.transferred_bytes;
+        if (confirmed == 0 && transferred == MiB) ++firstSamples;
+        changed.notify_all();
+    }
+
+    void transfer(uint32_t n, std::atomic<uint32_t>* bytes) {
+        CHECK(bytes && bytes->load() == 0);
+        if (n == 1) {
+            bytes->store(MiB);
+            await(0, 3);  // 两个在途分片各传了 1 和 2 MiB。
+            bytes->store(0);
+            await(0, 2);  // 仅第一片重试，第二片的读数必须保留。
+            bytes->store(unit);
+            await(0, 7);
+        } else if (n == 2) {
+            // 首个字节读数保持不动，等到一秒的同值补报才恢复传输。
+            {
+                std::unique_lock<std::mutex> guard(lock);
+                CHECK(changed.wait_for(guard, std::chrono::seconds(5), [&] { return firstSamples >= 2; }));
+            }
+            bytes->store(2 * MiB);
+            await(5, 7);  // 第一片提交只改变确认值，不能把它的字节加两次。
+            bytes->store(unit);
+            await(5, 10);
+        } else {
+            CHECK(n == 3);
+            bytes->store(unit);  // 模拟过大读数，尾片最多只能计入 3 MiB。
+            await(10, 13);
+        }
+    }
+};
+
 struct {
     std::mutex lock;
+    LiveSequence* live = nullptr;
+    bool legacy = false;
     std::vector<uint32_t> sent, read;
     int creates = 0, completes = 0, lists = 0, heads = 0, connections = 0, expirations = 0;
     int aborts = 0, alreadyGone = 0;
@@ -99,7 +155,9 @@ public:
         return receipts;
     }
 
-    string send(const string& id, uint32_t n, const string& data) override {
+    string send(const string& id, uint32_t n, const string& data, std::atomic<uint32_t>* transferred) override {
+        if (calls.legacy) CHECK(!transferred);
+        if (calls.live) calls.live->transfer(n, transferred);
         checkSession(id);
         CHECK(n >= 1 && n <= 3 && data.size() == (n == 3 ? 3 * MiB : unit));
         if (calls.holdUpload) {
@@ -170,7 +228,9 @@ public:
         return {data.size(), etag(data)};
     }
 
-    string read(const ft::PartPlan& plan, uint32_t n, const string& expected) override {
+    string read(const ft::PartPlan& plan, uint32_t n, const string& expected, std::atomic<uint32_t>* transferred) override {
+        if (calls.legacy) CHECK(!transferred);
+        if (calls.live) calls.live->transfer(n, transferred);
         const auto data = load(object);
         CHECK(!expected.empty());
         if (calls.verifying) {
@@ -247,6 +307,8 @@ void invalid(ft_s3_target target, int fd, const ft_transfer_options& options, ft
     badOut.struct_size--;
     EXPECT(ft_s3_upload_fd(&target, fd, &options, &badOut), FT_INVALID);
     EXPECT(ft_s3_verify_upload_fd(&target, fd, &options, &badOut), FT_INVALID);
+    badOut.struct_size = legacySize - 1;
+    EXPECT(ft_s3_download_file(&target, destination, &options, &badOut), FT_INVALID);
     badOut = out;
     badOut.abi_version++;
     EXPECT(ft_s3_download_file(&target, destination, &options, &badOut), FT_INVALID);
@@ -311,6 +373,7 @@ void invalid(ft_s3_target target, int fd, const ft_transfer_options& options, ft
 void progress(const ft_transfer_progress& p, uint32_t sent, uint32_t reused, uint64_t bytes,
               const char* expectedFile = object) {
     CHECK(p.total_bytes == total && p.confirmed_bytes == bytes);
+    if (p.struct_size == sizeof(p)) CHECK(p.transferred_bytes == bytes);
     CHECK(p.transferred_parts == sent && p.reused_parts == reused);
     CHECK(p.completed == (bytes == total));
     if (p.completed) CHECK(p.etag == (calls.verifying ? string(verifiedTag) : etag(load(expectedFile))));
@@ -350,7 +413,8 @@ struct ProgressWatch {
     uint32_t direction, reused;
     bool pause;
     std::thread::id caller = std::this_thread::get_id();
-    uint32_t count = 0;
+    uint32_t count = 0, ticks = 0;
+    std::chrono::steady_clock::time_point lastTime{};
     ft_transfer_progress last{};
 };
 
@@ -359,14 +423,31 @@ void observe(const ft_transfer_progress* p, void* context) noexcept {
     CHECK(p && context);
     auto& watch = *static_cast<ProgressWatch*>(context);
     CHECK(std::this_thread::get_id() == watch.caller);
-    CHECK(p->struct_size == sizeof(*p) && p->abi_version == FT_ABI_VERSION);
-    CHECK(watch.count <= 4 - watch.reused);
-    const auto sent = std::min(watch.count, 3u - watch.reused);
+    CHECK(p->struct_size == (calls.legacy ? legacySize : sizeof(*p)) && p->abi_version == FT_ABI_VERSION);
+    const auto now = std::chrono::steady_clock::now();
+    // 只有起点、分片确认和完成通知推进原来的计数。所有在途回调也要核对实际数据库回执。
+    const bool tick = watch.count && !p->completed && p->confirmed_bytes == watch.last.confirmed_bytes;
+    if (tick) {
+        CHECK(calls.live && !watch.last.completed);
+        if (watch.last.transferred_bytes == p->transferred_bytes) {
+            CHECK(p->confirmed_bytes == 0 && p->transferred_bytes == MiB);
+            CHECK(now - watch.lastTime >= std::chrono::milliseconds(950));
+        }
+        CHECK(now - watch.lastTime >= std::chrono::milliseconds(150));
+        ++watch.ticks;
+    }
+    if (!calls.legacy) {
+        CHECK(p->confirmed_bytes <= p->transferred_bytes && p->transferred_bytes <= total);
+        if (!watch.count || !calls.live || p->completed) CHECK(p->transferred_bytes == p->confirmed_bytes);
+    }
+    const uint32_t index = watch.count - (tick ? 1 : 0);
+    CHECK(index <= 4 - watch.reused);
+    const auto sent = std::min(index, 3u - watch.reused);
     const auto confirmed = std::min((sent + watch.reused) * unit, total);
     CHECK(p->total_bytes == total && p->confirmed_bytes == confirmed);
     CHECK(p->reused_parts == watch.reused && p->transferred_parts == sent);
     // 所有字节已确认与任务完成是两次通知，中间还可能发生合并或发布失败。
-    CHECK(p->completed == (watch.count == 4 - watch.reused));
+    CHECK(p->completed == (index == 4 - watch.reused));
     CHECK(p->peak_in_flight == 0 || p->peak_in_flight == calls.sampledPeak);
     CHECK(p->completed ? p->etag[0] != '\0' : p->etag[0] == '\0');
     if (!watch.count) {
@@ -395,8 +476,10 @@ void observe(const ft_transfer_progress* p, void* context) noexcept {
         sum += length;
     }
     CHECK(receipts == sent + watch.reused && sum == p->confirmed_bytes);
-    watch.last = *p;
-    ++watch.count;
+    std::memcpy(&watch.last, p, p->struct_size);
+    watch.lastTime = now;
+    if (!tick) ++watch.count;
+    if (calls.live) calls.live->received(*p);
     if (watch.pause && sent == 1)
         EXPECT(ft_store_change(watch.reader, watch.task, view.epoch, FT_PAUSE), FT_OK);
 }
@@ -408,7 +491,15 @@ void observedTransfer(const string& action, ft_s3_target target, int fd, ft_tran
     const auto mode = action.substr(action.rfind('-') + 1);
     const bool pause = mode == "pause", resume = mode == "resume", fail = mode == "fail";
     const bool budget = mode == "budget", silent = mode == "null";
-    CHECK(pause || resume || fail || budget || silent || mode == "full");
+    LiveSequence sequence;
+    if (mode == "live") calls.live = &sequence;
+    if (mode == "legacy") {
+        // 用新字段占据旧版缓冲区紧邻的字节，捕获初始化与成功返回时的越界写入。
+        calls.legacy = true;
+        out.struct_size = legacySize;
+        out.transferred_bytes = canary;
+    }
+    CHECK(pause || resume || fail || budget || silent || mode == "full" || calls.live || calls.legacy);
     ft_store* db = nullptr;
     EXPECT(ft_store_open(opt.directory, opt.scope, &db), FT_OK);
     ProgressWatch watch{db, opt.task_id, upload ? FT_UPLOAD : FT_DOWNLOAD, resume ? 1u : 0u, pause};
@@ -431,11 +522,15 @@ void observedTransfer(const string& action, ft_s3_target target, int fd, ft_tran
         target.session_token = "renewed-token";
     }
     if (budget) opt.max_parts = 1;
-    if (mode == "full" || resume) opt.concurrency = calls.sampledPeak = 2;
+    if (mode == "full" || resume || calls.live || calls.legacy) opt.concurrency = calls.sampledPeak = 2;
     if (fail && upload) calls.loseReply = true;
     if (fail && !upload) calls.competingFile = string(opt.directory) + "/" + destination;
     const auto expected = pause ? FT_CONFLICT : fail ? (upload ? FT_UNCERTAIN : FT_CONFLICT) : FT_OK;
     EXPECT(invoke(), expected);
+    CHECK(watch.ticks == (calls.live ? 7u : 0u));
+    if (calls.legacy) CHECK(out.struct_size == legacySize && out.transferred_bytes == canary);
+    else CHECK(out.struct_size == sizeof(out));
+    calls.live = nullptr;
     const bool completed = !pause && !budget && !fail;
     const uint32_t sent = pause || budget ? 1 : 3 - watch.reused;
     const uint64_t bytes = pause || budget ? unit : total;

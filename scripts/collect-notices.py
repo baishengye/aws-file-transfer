@@ -11,7 +11,7 @@ WORK = ROOT / ".work"
 def collect():
     digests = {name: sha for sha, name in
                (row.split() for row in (LOCK / "archive.sha256").read_text().splitlines())}
-    texts = ["AWS CRT dependencies\nThe aws-c-s3 receive path is modified to bound response sizes."]
+    texts = ["AWS CRT dependencies\nThe aws-c-s3 HTTP paths are modified to bound response sizes and report upload and download progress."]
     for row in (LOCK / "sources.lock").read_text().splitlines():
         project, revision = row.split()
         path = WORK / "ohos-crt" / f"{project}-{revision}.tar.gz"

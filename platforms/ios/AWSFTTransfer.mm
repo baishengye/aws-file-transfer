@@ -119,7 +119,9 @@ struct LocalFile {
 };
 
 NSDictionary *progressInfo(const ft_transfer_progress &p) {
+    // 将在途字节和已确认字节分开传给界面与 RN。任务快照仍只包含已提交的断点。
     return @{@"totalBytes": @(p.total_bytes).stringValue, @"confirmedBytes": @(p.confirmed_bytes).stringValue,
+             @"transferredBytes": @(p.transferred_bytes).stringValue,
              @"transferredParts": @(p.transferred_parts), @"reusedParts": @(p.reused_parts),
              @"peakInFlight": @(p.peak_in_flight), @"completed": @(p.completed != 0), @"etag": @(p.etag)};
 }
@@ -199,7 +201,8 @@ NSDictionary *smallObject(bool put, NSDictionary *target, NSURL *url, NSString *
     ft_s3_result result{};
     result.struct_size = sizeof(result);
     result.abi_version = FT_ABI_VERSION;
-    notify(progress, @{@"totalBytes": NSNull.null, @"confirmedBytes": @"0", @"completed": @NO});
+    notify(progress, @{@"totalBytes": NSNull.null, @"transferredBytes": @"0",
+                       @"confirmedBytes": @"0", @"completed": @NO});
     auto status = put ? ft_s3_put_fd(&input.target, file.fd, &result)
                       : ft_s3_get_fd(&input.target, file.fd, expected, &result);
     if (status != FT_OK) {
@@ -210,7 +213,8 @@ NSDictionary *smallObject(bool put, NSDictionary *target, NSURL *url, NSString *
         return failure(status, error);
     }
     NSString *bytes = @(result.bytes).stringValue;
-    notify(progress, @{@"totalBytes": bytes, @"confirmedBytes": bytes, @"completed": @YES});
+    notify(progress, @{@"totalBytes": bytes, @"transferredBytes": bytes,
+                       @"confirmedBytes": bytes, @"completed": @YES});
     return @{@"bytes": @(result.bytes), @"httpStatus": @(result.http_status), @"etag": @(result.etag)};
 }
 

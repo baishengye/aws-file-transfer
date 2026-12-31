@@ -72,6 +72,24 @@ class MultipartRuntimeTests(unittest.TestCase):
         self.invoke("observe-download-full")
         self.assertEqual(self.destination.read_bytes(), self.data)
 
+    def test_upload_live_progress_counts_parallel_parts_and_resets_retry(self):
+        self.invoke("observe-upload-live")
+        self.assertEqual(self.object.read_bytes(), self.data)
+
+    def test_download_live_progress_counts_parallel_ranges_and_resets_retry(self):
+        self.object.write_bytes(self.data)
+        self.invoke("observe-download-live")
+        self.assertEqual(self.destination.read_bytes(), self.data)
+
+    def test_legacy_upload_buffer_receives_only_confirmations(self):
+        self.invoke("observe-upload-legacy")
+        self.assertEqual(self.object.read_bytes(), self.data)
+
+    def test_legacy_download_buffer_receives_only_confirmations(self):
+        self.object.write_bytes(self.data)
+        self.invoke("observe-download-legacy")
+        self.assertEqual(self.destination.read_bytes(), self.data)
+
     def test_small_download_ranges_resume_without_repeating_first(self):
         self.object.write_bytes(self.data)
         self.invoke("short-range")

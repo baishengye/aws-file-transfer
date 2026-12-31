@@ -1,3 +1,5 @@
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import systemDateTime from '@ohos.systemDateTime';
 import { fileIo } from '@kit.CoreFileKit';
 import { ResumableTransfer, S3Target, TransferOptions, TransferProgress, TransferSnapshot,
   TransferStore } from 'aws-s3-file-transfer';
@@ -14,11 +16,17 @@ const SDK_ERRORS: string[] = ['FT_INVALID', 'FT_NOT_FOUND', 'FT_CONFLICT', 'FT_S
   'FT_CHANGED', 'FT_UNCERTAIN', 'FT_BUSY'];
 
 function validProgress(progress: TransferProgress, resume: boolean): boolean {
-  return progress.totalBytes === TOTAL_BYTES.toString() &&
+  return progress.totalBytes === TOTAL_BYTES.toString() && progress.transferredBytes === progress.confirmedBytes &&
     progress.confirmedBytes === (resume ? TOTAL_BYTES : PART_BYTES).toString() &&
     progress.transferredParts === (resume ? 2 : 1) && progress.reusedParts === (resume ? 1 : 0) &&
     progress.completed === resume && progress.peakInFlight === (resume ? 2 : 1) &&
     (resume ? progress.etag.length > 0 : progress.etag === '');
+}
+
+// 网络缓冲时允许补报相同字节数。此处只统计确认点和最终完成。
+export function inFlightUpdate(previous: TransferProgress | undefined, current: TransferProgress): boolean {
+  return previous !== undefined && !previous.completed && !current.completed &&
+    current.confirmedBytes === previous.confirmedBytes && current.transferredParts === previous.transferredParts;
 }
 
 // 末片入库和成功发布是两个不同事件。重启恢复后第一条通知应当保留首片的进度。
@@ -235,10 +243,24 @@ export async function multipartTest(filesDir: string, run: string, phase: string
       }
       step = upload ? 'mp_upload' : 'mp_download';
       const events: TransferProgress[] = [];
+      let previous: TransferProgress | undefined = undefined;
+      const startMs = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
       let settled = false;
       let late = false;
       const observe = (value: TransferProgress): void => {
         if (settled) late = true;
+        // 回放记录只保存起点、整片确认和完成。并发时，已确认一片的同时另一片仍可在途。
+        const intermediate = inFlightUpdate(previous, value);
+        previous = value;
+        if (intermediate) {
+          // 仅记录自动回归合成文件的首片样本，单独统计实时事件，保留原有断点回执格式。
+          if (!resume && record === undefined && value.confirmedBytes === '0') {
+            const elapsed = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) - startMs;
+            hilog.info(0, 'FTLive', '%{public}s %{public}s %{public}s %{public}s',
+              run, phase, elapsed.toString(), value.transferredBytes);
+          }
+          return;
+        }
         events.push(value);
         // 演示只展示已经核对过字节数、分片数与完成标记的真实通知。
         if (record !== undefined && !settled && validEvent(value, resume, events.length - 1)) {

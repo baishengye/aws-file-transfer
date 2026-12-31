@@ -120,7 +120,7 @@ struct Channel {
     bool prepare() noexcept {
         type = env->FindClass("io/awsft/transfer/S3Transfer$Progress");
         if (!type) return false;
-        ctor = env->GetMethodID(type, "<init>", "(JJIIIZ[B)V");
+        ctor = env->GetMethodID(type, "<init>", "(JJJIIIZ[B)V");
         if (!ctor || !listener) return ctor != nullptr;
         jclass observer = env->GetObjectClass(listener);
         if (!observer) return false;
@@ -132,8 +132,9 @@ struct Channel {
         auto tag = etagBytes(env, value.etag);
         if (!tag) return nullptr;
         auto result = env->NewObject(type, ctor, static_cast<jlong>(value.total_bytes),
-            static_cast<jlong>(value.confirmed_bytes), static_cast<jint>(value.transferred_parts),
-            static_cast<jint>(value.reused_parts), static_cast<jint>(value.peak_in_flight),
+            static_cast<jlong>(value.confirmed_bytes), static_cast<jlong>(value.transferred_bytes),
+            static_cast<jint>(value.transferred_parts), static_cast<jint>(value.reused_parts),
+            static_cast<jint>(value.peak_in_flight),
             value.completed ? JNI_TRUE : JNI_FALSE, tag);
         env->DeleteLocalRef(tag);
         return result;

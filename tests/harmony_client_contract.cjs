@@ -375,6 +375,42 @@ test('队列拒绝不合规的参数与宿主属性异常，读取参数时关�
   assert.equal(calls.length, 0);
 });
 
+test('分片内约 200 毫秒的进度通过客户端和队列，确认同一字节数仍回调，重试回退重置速度', async () => {
+  const frames = [
+    [0, 5, 5], [200, 5, 6], [400, 5, 8], [400, 5, 8], [600, 5, 5],
+    [800, 5, 10], [850, 10, 10], [1000, 10, 13], [1050, 13, 13], [1200, 13, 13, true],
+  ];
+  const expected = frames.filter((_, i) => i !== 3)
+    .map(([, saved, live, done]) => [String(saved), String(live), !!done]);
+  for (const operation of ['upload', 'download']) {
+    let millis = 0;
+    const { client, queue } = fixture((_, report) => {
+      for (const [time, saved, live, completed = false] of frames) {
+        millis = time;
+        report({ totalBytes: '13', confirmedBytes: String(saved), transferredBytes: String(live), completed,
+          transferredParts: Number(saved > 5), reusedParts: 1, etag: completed ? '"done"' : '', peakInFlight: 1 });
+      }
+      return result;
+    }, {}, () => millis);
+    const operand = operation === 'upload' ? 5 : 'file';
+    const observed = [];
+    client.subscribe(({ progress: p }) => observed.push([p.confirmedBytes, p.transferredBytes, p.completed]));
+    await client[operation](target, operand, options, renew);
+    assert.deepEqual(observed, expected);
+    const samples = [];
+    await queue[operation](target, operand, options, renew, p => samples.push(p));
+    assert.deepEqual(samples.map(p => [p.confirmedBytes, p.transferredBytes, p.completed]), expected);
+    assert.equal(samples[1].bytesPerSecond, 5);
+    assert.equal(samples[1].remainingSeconds, 2);
+    assert.equal(samples[3].bytesPerSecond, null);
+    assert.equal(samples[4].bytesPerSecond, 25);
+    assert.equal(samples[6].remainingSeconds, null);
+    assert.equal(samples.at(-1).remainingSeconds, 0);
+    await queue.close();
+    await client.close();
+  }
+});
+
 test('速度按本轮新确认量和单调时间计算，恢复、核验回退、重复进度及等待发布分别处理', async () => {
   for (const operation of ['upload', 'download']) {
     let millis = 0;
@@ -412,14 +448,15 @@ test('速度按本轮新确认量和单调时间计算，恢复、核验回退�
 });
 
 test('同毫秒和系统时钟不可用时照常报告进度，不会出现无限大速度或虚假的完成时间', async () => {
-  const times = [100, 100, -1, 2000, 3000];
+  // 单次事件的去重和速度估算读取同一时刻，避免假时钟按读取次数前进。
+  let tick = 0;
   const { queue } = fixture((_n, report) => {
-    for (const bytes of ['0', '1', '2', '3', '5']) {
+    for (const [at, bytes] of [[100, '0'], [100, '1'], [-1, '2'], [2000, '3'], [3000, '5']]) {
+      tick = at;
       report({ totalBytes: '5', confirmedBytes: bytes, completed: bytes === '5' });
     }
     return result;
   }, {}, () => {
-    const tick = times.shift();
     if (tick < 0) throw new Error('clock');
     return tick;
   });

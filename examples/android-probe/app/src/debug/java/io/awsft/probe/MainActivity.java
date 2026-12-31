@@ -21,7 +21,7 @@ public final class MainActivity extends Activity {
     private RadioButton play, usb;
     private TextView route, privacy;
     private ProgressBar progress;
-    private TextView name, size, stage, percent, confirmed, speed, eta, note;
+    private TextView name, size, stage, percent, bytes, speed, eta, note;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -41,7 +41,7 @@ public final class MainActivity extends Activity {
         size = findViewById(R.id.file_size);
         stage = findViewById(R.id.transfer_stage);
         percent = findViewById(R.id.transfer_percent);
-        confirmed = findViewById(R.id.transfer_size);
+        bytes = findViewById(R.id.transfer_size);
         speed = findViewById(R.id.transfer_speed);
         eta = findViewById(R.id.transfer_eta);
         note = findViewById(R.id.transfer_note);
@@ -117,16 +117,16 @@ public final class MainActivity extends Activity {
                 ? R.color.warning : R.color.ink));
         progress.setProgress(ui.permille());
         percent.setText(getString(R.string.transfer_percent, ui.permille() / 10));
-        confirmed.setText(ui.total == 0 ? getString(R.string.no_progress)
-                : getString(R.string.confirmed, TransferPanel.size(ui.confirmed), TransferPanel.size(ui.total)));
+        bytes.setText(ui.total == 0 ? getString(R.string.no_progress)
+                : getString(R.string.transfer_bytes, TransferPanel.size(ui.transferred),
+                        TransferPanel.size(ui.total), TransferPanel.size(ui.confirmed)));
         speed.setText(getString(R.string.transfer_speed, ui.speed == null ? getString(R.string.unknown_count)
                 : getString(R.string.rate, TransferPanel.size(ui.speed))));
         eta.setText(getString(R.string.transfer_eta, ui.seconds == null ? getString(R.string.unknown_count)
                 : getString(R.string.seconds, ui.seconds)));
         if (ui.usePlay() && ui.note == R.string.part_help
                 && (ui.stage == Stage.DOWNLOADING || ui.stage == Stage.PUBLISHING)) {
-            String hint = TransferPanel.size(PlayBucket.downloadBytes(ui.total)) + " · " + getString(R.string.no_progress);
-            note.setText(hint);
+            note.setText(getString(R.string.download_part_help, TransferPanel.size(PlayBucket.downloadBytes(ui.total))));
         } else note.setText(ui.note);
     }
 

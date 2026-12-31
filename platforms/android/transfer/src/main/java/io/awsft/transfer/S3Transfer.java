@@ -109,8 +109,13 @@ public final class S3Transfer {
     public static final class Progress {
         /** 文件总字节数。 */
         public final long totalBytes;
-        /** 已提交回执的累计字节数，各次回调不得相加。 */
+        /** 已持久化回执的累计字节数，恢复任务时只复用核验通过的分片。 */
         public final long confirmedBytes;
+        /**
+         * 用于显示进度的累计字节数，已包含 confirmedBytes 和当前分片的在途数据。
+         * 重试时在途部分可能回退。不能累加各次回调，也不能据此判断任务已成功。
+         */
+        public final long transferredBytes;
         /** 本次调用新增的已确认片数。 */
         public final int transferredParts;
         /** 本次调用复用的已确认片数。 */
@@ -122,10 +127,11 @@ public final class S3Transfer {
         /** 成功后的对象版本标识，尚未完成时为空字符串。 */
         public final String etag;
 
-        private Progress(long totalBytes, long confirmedBytes, int transferredParts, int reusedParts,
-                         int peakInFlight, boolean completed, byte[] etag) {
+        private Progress(long totalBytes, long confirmedBytes, long transferredBytes, int transferredParts,
+                         int reusedParts, int peakInFlight, boolean completed, byte[] etag) {
             this.totalBytes = totalBytes;
             this.confirmedBytes = confirmedBytes;
+            this.transferredBytes = transferredBytes;
             this.transferredParts = transferredParts;
             this.reusedParts = reusedParts;
             this.peakInFlight = peakInFlight;
@@ -134,7 +140,10 @@ public final class S3Transfer {
         }
     }
 
-    /** 在调用工作线程收到已确认的进度。请快速返回，界面更新应另行派发到主线程。 */
+    /**
+     * 分片传输中有字节变化时，约每 200 毫秒在调用工作线程报告一次进度。
+     * 起点、分片确认和任务完成另行通知。请快速返回，界面更新应派发到主线程。
+     */
     @FunctionalInterface
     public interface Listener {
         /** 同步异常不影响传输结果或后续进度，传输方法返回后不再回调。 */
