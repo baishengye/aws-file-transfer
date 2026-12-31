@@ -1,0 +1,243 @@
+"""通过实际的 Android Java 入口和传输 JNI 验证排队、取消、续签、恢复及进度。"""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "platforms/android/transfer/src/main"
+JAVA = SOURCE / "java/io/awsft/transfer"
+
+# 以首片断点开始，第一次调用可以触发明确过期或拒绝。整个测试无网络或设备依赖。
+STUB = r"""
+#include "file_transfer_multipart.h"
+#include <cstring>
+#include <jni.h>
+
+ft_status ft_s3_upload_fd_observed(const ft_s3_target* t, int, const ft_transfer_options*,
+                                  ft_progress_callback cb, void* data, ft_transfer_progress* out) {
+    out->total_bytes = 13;
+    out->confirmed_bytes = 5;
+    if (cb) cb(out, data);
+    if (!strcmp(t->session_token, "expired")) return FT_EXPIRED;
+    if (!strcmp(t->session_token, "denied")) return FT_S3_FAILED;
+    out->confirmed_bytes = 10;
+    if (cb) cb(out, data);
+    out->confirmed_bytes = 13;
+    if (cb) cb(out, data);
+    out->completed = 1;
+    if (cb) cb(out, data);
+    return FT_OK;
+}
+
+ft_status ft_s3_download_file_observed(const ft_s3_target* t, const char*, const ft_transfer_options* options,
+                                      ft_progress_callback cb, void* data, ft_transfer_progress* out) {
+    return ft_s3_upload_fd_observed(t, -1, options, cb, data, out);
+}
+ft_status ft_s3_get_fd(const ft_s3_target*, int, const char*, ft_s3_result*) { return FT_INTERNAL; }
+ft_status ft_s3_put_fd(const ft_s3_target*, int, ft_s3_result*) { return FT_INTERNAL; }
+ft_status ft_s3_verify_upload_fd(const ft_s3_target*, int, const ft_transfer_options*, ft_transfer_progress*) {
+    return FT_INTERNAL;
+}
+ft_status ft_s3_cleanup_cancelled(const ft_s3_target*, const ft_transfer_options*) { return FT_INTERNAL; }
+
+// 由实际的 TransferStore.Snapshot 解码合成记录。任务 a/b 运行，c/d 暂停或取消，e/f 正在合并或发布。
+extern "C" JNIEXPORT jobjectArray JNICALL Java_io_awsft_transfer_TransferStore_nativeList(
+        JNIEnv* env, jclass, jbyteArray, jbyteArray scope, jboolean) {
+    jsize size = env->GetArrayLength(scope) == 1 ? 7 : 0;
+    auto list = env->NewObjectArray(size, env->FindClass("[B"), nullptr);
+    for (jsize i = 0; i < size; ++i) {
+        jbyte ch = 'a' + i;
+        auto bytes = env->NewByteArray(1);
+        env->SetByteArrayRegion(bytes, 0, 1, &ch);
+        env->SetObjectArrayElement(list, i, bytes);
+    }
+    return list;
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_awsft_transfer_TransferStore_nativeGet(
+        JNIEnv* env, jclass, jbyteArray, jbyteArray, jbyteArray id, jlongArray out) {
+    jbyte ch = 0;
+    env->GetByteArrayRegion(id, 0, 1, &ch);
+    const jlong fields[] = {13, 5, ch == 'c' ? FT_PAUSE : ch == 'd' ? FT_CANCEL : FT_RUN,
+        ch == 'g' ? FT_SUCCEEDED : ch >= 'e' ? FT_FINALIZING : FT_ACTIVE,
+        ch == 'f' ? FT_DOWNLOAD : FT_UPLOAD, ch == 'g'};
+    env->SetLongArrayRegion(out, 0, 6, fields);
+    return env->NewByteArray(0);
+}
+"""
+
+
+PROBE = r"""
+import io.awsft.transfer.S3Transfer.*;
+import io.awsft.transfer.TransferQueue;
+import io.awsft.transfer.TransferStore;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public final class QueueCheck {
+    static Target target(String token) {
+        return new Target("https://example.invalid", "region", "bucket", "key", "id", "secret", token, 123456789L);
+    }
+    static final Target OK = target("ok"), EXPIRED = target("expired");
+    static Options plan(String id, int count) { return new Options("/sandbox", "x", id, 5242880, count, 0); }
+
+    static void failure(Future<Progress> job, String expected) throws Exception {
+        try {
+            job.get(3, TimeUnit.SECONDS);
+            throw new AssertionError("missing " + expected);
+        } catch (ExecutionException e) {
+            assert e.getCause() instanceof IllegalStateException;
+            assert expected.equals(e.getCause().getMessage());
+            assert e.getCause().getCause() == null;
+        }
+    }
+    static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(3, TimeUnit.SECONDS)) throw new AssertionError("timeout");
+        } catch (InterruptedException e) { throw new AssertionError(e); }
+    }
+
+    static void fifo() throws Exception {
+        TransferQueue queue = new TransferQueue();
+        CountDownLatch running = new CountDownLatch(1), next = new CountDownLatch(1), release = new CountDownLatch(1);
+        try {
+            Future<Progress> first = queue.upload(OK, 0, plan("a", 1), null,
+                    s -> { running.countDown(); await(release); });
+            await(running);
+            Future<Progress> both = queue.download(OK, "file", plan("b", 2), null, null);
+            Future<Progress> last = queue.upload(OK, 0, plan("other", 1), null,
+                    s -> { next.countDown(); await(release); });
+            failure(queue.download(OK, "file", plan("a", 1), null, null), "FT_BUSY");
+            failure(queue.upload(OK, 0, plan("b", 1), null, null), "FT_BUSY");
+            failure(queue.upload(OK, 0, new Options("/sandbox", "x", "h", 5242880, 1, 1), null, null), "FT_INVALID");
+            TransferStore.Snapshot[] found = queue.recoverable("/sandbox", "x");
+            assert found.length == 1 && found[0].taskId.equals("f");
+            assert queue.recoverable("/sandbox", "other").length == 0;
+            assert !first.cancel(true) && !queue.cancelQueued("/sandbox", "x", "a");
+            assert !queue.cancelQueued("/sandbox", "z", "b") && !queue.cancelQueued("/other", "x", "b");
+            assert !next.await(50, TimeUnit.MILLISECONDS);
+            assert queue.cancelQueued("/sandbox", "x", "b") && both.isCancelled();
+            try { both.get(); throw new AssertionError(); } catch (CancellationException expected) {}
+            await(next);
+            Future<Progress> fresh = queue.upload(OK, 0, plan("b", 1), null, null);
+            assert !both.cancel(true) && fresh.cancel(true);
+            release.countDown();
+            assert first.get().completed && last.get().completed;
+            assert queue.recoverable("/sandbox", "x").length == 3;
+        } finally {
+            release.countDown();
+            queue.close().get(3, TimeUnit.SECONDS);
+        }
+    }
+
+    static void refresh() throws Exception {
+        TransferQueue queue = new TransferQueue();
+        try {
+            List<TransferQueue.Sample> samples = new ArrayList<>();
+            AtomicInteger renewals = new AtomicInteger();
+            TransferQueue.Renew renew = () -> { renewals.incrementAndGet(); return OK; };
+            Progress done = queue.download(EXPIRED, "file", plan("a", 2), renew, s -> {
+                samples.add(s);
+                throw new RuntimeException("listener_error");
+            }).get();
+            assert done.completed && samples.size() == 4 && renewals.get() == 1;
+            assert samples.get(0).progress.confirmedBytes == 5 && samples.get(0).bytesPerSecond == null;
+            assert samples.get(0).remainingSeconds == null;
+            assert samples.get(1).bytesPerSecond > 0 && samples.get(1).remainingSeconds > 0;
+            assert samples.get(2).remainingSeconds == null && samples.get(3).remainingSeconds == 0L;
+            failure(queue.upload(target("denied"), 0, plan("a", 1), renew, null), "FT_S3_FAILED");
+            assert renewals.get() == 1;
+            failure(queue.upload(EXPIRED, 0, plan("a", 1), () -> {
+                renewals.incrementAndGet(); return EXPIRED;
+            }, null), "FT_EXPIRED");
+            assert renewals.get() == 2;
+            failure(queue.upload(EXPIRED, 0, plan("a", 1), () -> {
+                throw new Exception("private_refresh_data");
+            }, null), "FT_EXPIRED");
+            for (int i = 0; i < 4; ++i) {
+                String[] path = {"https://example.invalid", "region", "bucket", "key"};
+                path[i] += "other";
+                Target changed = new Target(path[0], path[1], path[2], path[3], "id", "secret", "ok", 123456789L);
+                failure(queue.upload(EXPIRED, 0, plan("a", 1), () -> changed, null), "FT_CHANGED");
+            }
+        } finally {
+            queue.close().get(3, TimeUnit.SECONDS);
+        }
+    }
+
+    static void closeConcurrent() throws Exception {
+        TransferQueue queue = new TransferQueue();
+        CountDownLatch started = new CountDownLatch(2), release = new CountDownLatch(1);
+        try {
+            Future<Progress> first = queue.upload(EXPIRED, 0, plan("a", 1), () -> {
+                started.countDown(); await(release); return OK;
+            }, null);
+            AtomicInteger seen = new AtomicInteger();
+            Future<Progress> second = queue.download(OK, "file", plan("b", 1), null, s -> {
+                seen.incrementAndGet(); started.countDown(); await(release);
+            });
+            await(started);
+            Future<Progress> other = queue.upload(OK, 0, plan("h", 1), null, null);
+            Future<Void> closing = queue.close();
+            assert queue.close() == closing && !closing.isDone() && !closing.cancel(true);
+            failure(other, "FT_CLOSED");
+            failure(queue.download(OK, "file", plan("b", 1), null, null), "FT_CLOSED");
+            release.countDown();
+            closing.get(3, TimeUnit.SECONDS);
+            failure(first, "FT_CLOSED");
+            assert second.get().completed && seen.get() == 1;
+        } finally {
+            release.countDown();
+            queue.close().get(3, TimeUnit.SECONDS);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        fifo();
+        refresh();
+        closeConcurrent();
+    }
+}
+"""
+
+
+class AndroidQueueTests(unittest.TestCase):
+    def test_weighted_queue(self):
+        platform = {"darwin": "darwin", "linux": "linux"}.get(sys.platform)
+        paths = [Path(os.getenv("JAVA_HOME", "")), Path("/Applications/DevEco-Studio.app/Contents/jbr/Contents/Home")]
+        if shutil.which("javac"):
+            paths.append(Path(shutil.which("javac")).resolve().parents[1])
+        jdk = next((d for d in paths if platform and (d / "include" / platform / "jni_md.h").exists()
+                    and (d / "bin/javac").is_file()), None)
+        if jdk is None or not shutil.which("clang++"):
+            self.skipTest("此项离线测试需要 JDK 开发头文件和 clang++")
+        work = ROOT / ".work"
+        work.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as temp:
+            folder = Path(temp).resolve()
+            (folder / "QueueCheck.java").write_text(PROBE, encoding="utf-8")
+            (folder / "stub.cpp").write_text(STUB, encoding="utf-8")
+            library = "libawsft.dylib" if platform == "darwin" else "libawsft.so"
+            opts = dict(cwd=folder, timeout=45, check=True)
+            subprocess.run(["clang++", "-std=c++17", "-shared", "-fPIC", "-I", jdk / "include",
+                            "-I", jdk / "include" / platform, "-I", ROOT / "include",
+                            SOURCE / "cpp/transfer_jni.cpp", "stub.cpp", "-o", library], **opts)
+            subprocess.run([jdk / "bin/javac", "--release", "8", "-Xlint:all,-options", "-Werror", "-d", ".",
+                            JAVA / "S3Transfer.java", JAVA / "TransferStore.java", JAVA / "TransferQueue.java",
+                            "QueueCheck.java"], **opts)
+            test = subprocess.run([jdk / "bin/java", "-ea", "-Xcheck:jni", "-Djava.library.path=.", "-cp", ".",
+                                   "QueueCheck"], cwd=folder, timeout=30, stdin=subprocess.DEVNULL, capture_output=True)
+            output = test.stdout + test.stderr
+            self.assertEqual(test.returncode, 0, output)
+            for marker in (b"WARNING in native method", b"listener_error", b"private_refresh_data"):
+                self.assertNotIn(marker, output)
+
+
+if __name__ == "__main__":
+    unittest.main()

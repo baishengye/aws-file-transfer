@@ -1,0 +1,9 @@
+{
+  "name": "aws-s3-file-transfer",
+  "version": "0.1.0",
+  "main": "Index.ets",
+  "dependencies": {
+    "libftcore.so": "file:./src/main/cpp/types/libftcore",
+    "libfts3.so": "file:./src/main/cpp/types/libfts3"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "module": {
+    "name": "transfer",
+    "type": "har",
+    "deviceTypes": ["phone"]
+  }
+}

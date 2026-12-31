@@ -1,0 +1,154 @@
+/**
+ * @file
+ * @brief 分片上传和分段下载的同步工作线程接口。
+ *
+ * 每次调用只操作一个任务，任务由目录、scope 和 task_id 共同标识。
+ * 任务库使用 SDK 的独立 SQLite 文件。调用方提供临时授权并负责到期后续签。
+ * 恢复时可以更新凭据、并发和本次片数预算，不能更换目标、分片大小或源内容。
+ *
+ * @par 运行与恢复
+ * 调用前为选项和进度结构体填写 struct_size 以及 FT_ABI_VERSION。
+ * 进度仅在 FT_OK 时有效。completed 为 0 时可以再次调用同一接口继续执行。
+ * 成功任务在宿主调用 ft_store_acknowledge() 前可通过 ft_store_pending() 查询。
+ * 零字节对象请使用整文件接口。
+ */
+#ifndef FT_FILE_TRANSFER_MULTIPART_H
+#define FT_FILE_TRANSFER_MULTIPART_H
+#ifndef FT_FILE_TRANSFER_S3_H
+#include "file_transfer_s3.h"
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** @brief 分片传输专用状态码。 */
+enum {
+    FT_UNCERTAIN = 12, /**< 远端合并结果无法确认。请先核实对象，禁止盲目重建或再次合并。 */
+    FT_BUSY = 13       /**< 同一任务已由另一个执行者持有。 */
+};
+
+/** @brief 任务定位与单次调度参数。所有字符串在调用结束前应保持有效。 */
+typedef struct {
+    uint32_t struct_size;   /**< 设为 sizeof(ft_transfer_options)。 */
+    uint32_t abi_version;   /**< 设为 FT_ABI_VERSION。 */
+    const char *directory;  /**< 宿主已创建的私有目录绝对路径，最长 4095 字节。 */
+    const char *scope;      /**< 账号和环境的稳定隔离标识，1 到 100 个 UTF-8 字节。 */
+    const char *task_id;    /**< 作用域内唯一的任务标识，1 到 255 个 UTF-8 字节。 */
+    uint64_t part_bytes;    /**< 上传片长 5 至 8 MiB，下载段长 256 KiB 至 8 MiB。最多 10000 片，恢复和清理沿用原值。 */
+    uint32_t concurrency;   /**< 单个任务的数据请求并发上限，支持 1 或 2。 */
+    uint32_t max_parts;     /**< 本次最多新传输的片数，1 到 10000。0 表示传完所有缺片。 */
+} ft_transfer_options;
+
+/** @brief 本次工作结束时的任务进度，已确认字节包含本次复用的分片。 */
+typedef struct {
+    uint32_t struct_size;       /**< 设为 sizeof(ft_transfer_progress)。 */
+    uint32_t abi_version;       /**< 设为 FT_ABI_VERSION。 */
+    uint64_t total_bytes;       /**< 文件总字节数。 */
+    uint64_t confirmed_bytes;   /**< 已提交回执的字节数，可能分布在不相邻区间。 */
+    uint32_t transferred_parts; /**< 本次实际发送并提交的分片或下载区间数。 */
+    uint32_t reused_parts;      /**< 本次开始时校验通过并复用的片数。 */
+    uint32_t completed;         /**< 1 表示远端已合并或本地已发布，0 表示还有缺片。 */
+    uint32_t peak_in_flight;    /**< 实测 HTTP 请求的并发峰值。无完整采样时为 0。 */
+    char etag[256];             /**< 完成时返回带双引号的对象 ETag，未完成时为空。 */
+} ft_transfer_progress;
+
+/**
+ * @brief 分片传输的已确认进度回调，运行在调用传输函数的工作线程。
+ * @param[in] progress 仅在回调期间有效，保留时请复制。不会包含文件内容或凭证。
+ * @param[in] user_data 调用方提供的上下文，需保持有效直到传输函数返回。
+ * @note 进度依据已提交的回执。最后一片确认时 completed 仍为 0，只有合并或发布成功才为 1。
+ *       请快速返回，禁止跨 C 边界抛异常。函数返回后不会再回调。
+ */
+typedef void (*ft_progress_callback)(const ft_transfer_progress *progress, void *user_data);
+
+/**
+ * @brief 对同一个源文件创建或恢复分片上传。每次运行分块计算源文件身份。
+ * @param[in] target 目标及临时凭证，需允许分片上传、列片和合并。
+ * @param[in] fd 借用的可读普通文件描述符。调用期间保持有效，文件不可修改。
+ * @param[in] options 任务标识、分片和并发设置。
+ * @param[out] out 已初始化的进度缓冲区。
+ * @retval FT_OK 本次预算已执行或任务已完成，请检查 completed。
+ * @retval FT_CHANGED 源内容、存储目标或任务绑定发生变化。
+ * @retval FT_EXPIRED 临时授权已到期，续签后可以恢复。
+ * @retval FT_UNCERTAIN 合并已发出或可能已发出，需要先核实远端状态。
+ * @retval FT_BUSY 任务正在执行。
+ */
+FT_PUBLIC ft_status ft_s3_upload_fd(const ft_s3_target *target, int fd, const ft_transfer_options *options,
+                                    ft_transfer_progress *out);
+
+/**
+ * @brief 分片上传并按顺序通知恢复起点、每片回执提交和最终成功。
+ * @param[in] target 存储目标和上传授权。
+ * @param[in] fd 保持有效的只读源文件描述符。
+ * @param[in] options 原任务标识、分片大小及本次调度设置。
+ * @param[in] callback 可空的 ft_progress_callback，按已确认字节报告进度。
+ * @param[in] user_data 传给回调的上下文，可为空。
+ * @param[out] out 已初始化的进度缓冲区。
+ * @return 同 ft_s3_upload_fd。失败时可能已有部分进度回调，使用函数返回码判定本次结果。
+ * @see ft_s3_upload_fd
+ */
+FT_PUBLIC ft_status ft_s3_upload_fd_observed(const ft_s3_target *target, int fd, const ft_transfer_options *options,
+                                             ft_progress_callback callback, void *user_data, ft_transfer_progress *out);
+
+/**
+ * @brief 合并结果未知时，显式比对整个远端对象，确认内容一致后提交成功记录。
+ * @param[in] target 原目标及允许 HEAD 和条件 Range GET 的临时授权。
+ * @param[in] fd 原上传源的可读描述符，调用期间不得更改文件。
+ * @param[in] options 原任务标识和片长。核对时按片串行读取整个对象，不使用本次片数预算。
+ * @param[out] out 已初始化的进度缓冲区。核对成功时 transferred_parts 为 0。
+ * @pre 宿主已确认对象键的归属，允许按内容一致认定成功。相同内容不证明是本次上传创建的对象。
+ * @note 此操作只发起读取请求，不能重放合并。无法核实时保留原阶段。
+ * @retval FT_OK 原源文件与远端全部字节一致，成功结果可供确认。
+ * @retval FT_CONFLICT 任务不处于等待核实的上传合并阶段。
+ * @retval FT_CHANGED 目标、源内容或远端对象发生变化。
+ */
+FT_PUBLIC ft_status ft_s3_verify_upload_fd(const ft_s3_target *target, int fd, const ft_transfer_options *options,
+                                           ft_transfer_progress *out);
+
+/**
+ * @brief 在应用私有目录中创建或恢复分段下载，校验完整后发布且不覆盖既有文件。
+ * @param[in] target 对象及临时凭证，需允许 HEAD 与条件 Range GET。
+ * @param[in] destination 目录内的单个目标文件名，最长 255 字节。禁止路径分隔符、控制字符、
+ *             单点和双点目录或 .ft- 前缀。请为每个任务分配独立的文件名。
+ * @param[in] options 任务标识、分片和并发设置。宿主不得改动 SDK 临时文件。
+ * @param[out] out 已初始化的进度缓冲区。
+ * @retval FT_OK 本次预算已执行或任务已完成，请检查 completed。
+ * @retval FT_CHANGED 对象版本、长度或绑定目标已改变。
+ * @retval FT_CONFLICT 文件名已占用或任务状态不允许继续。
+ * @retval FT_FILE_ERROR 创建、同步、写入或发布临时文件失败。
+ * @retval FT_BUSY 任务正在执行。
+ */
+FT_PUBLIC ft_status ft_s3_download_file(const ft_s3_target *target, const char *destination,
+                                        const ft_transfer_options *options, ft_transfer_progress *out);
+
+/**
+ * @brief 分段下载并通知已确认的进度。文件同步落盘且区间回执提交后才会计数。
+ * @param[in] target 存储目标和条件读取授权。
+ * @param[in] destination 应用私有目录中的目标文件名。
+ * @param[in] options 原任务标识、分片大小及本次调度设置。
+ * @param[in] callback 可空的 ft_progress_callback，按恢复起点、已提交区间、发布成功的顺序调用。
+ * @param[in] user_data 传给回调的上下文，可为空。
+ * @param[out] out 已初始化的进度缓冲区。
+ * @return 同 ft_s3_download_file。失败时不得将最后一次已确认字节数视为成功。
+ * @see ft_s3_download_file
+ */
+FT_PUBLIC ft_status ft_s3_download_file_observed(const ft_s3_target *target, const char *destination,
+                                                 const ft_transfer_options *options, ft_progress_callback callback,
+                                                 void *user_data, ft_transfer_progress *out);
+
+/**
+ * @brief 为已取消的任务终止远端上传会话或删除未发布的下载临时文件，可重复执行。
+ * @param[in] target 原存储目标和有效临时凭证。清理上传需要中止分片上传权限。
+ * @param[in] options 原任务标识和分片大小。并发和片数预算应为合法值，清理不会传输新片。
+ * @pre 先用 ft_store_change() 将意图设置为 FT_CANCEL，再等待执行者退出。
+ * @return 清理完成返回 FT_OK。任务保留在库中，仍为取消状态。
+ * @retval FT_BUSY 仍有执行者，请等待原调用结束后重试。
+ * @retval FT_CONFLICT 任务未取消、正在发布或已完成。
+ * @retval FT_CHANGED 目标绑定或临时文件身份发生变化。
+ */
+FT_PUBLIC ft_status ft_s3_cleanup_cancelled(const ft_s3_target *target, const ft_transfer_options *options);
+#ifdef __cplusplus
+}
+#endif
+#endif

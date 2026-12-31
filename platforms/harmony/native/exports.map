@@ -1,0 +1,4 @@
+{
+  global: ft_abi_version; ft_store_*;
+  local: *;
+};

@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.16)
+project(harmony_host_probe LANGUAGES C CXX)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "OHOS" OR NOT OHOS_ARCH STREQUAL "arm64-v8a")
+    message(FATAL_ERROR "Only HarmonyOS arm64 host tests are enabled")
+endif()
+get_filename_component(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+if(HOST_CIPHER)
+    set(sqlite "${ROOT}/.work/host-deps/sqlcipher")
+else()
+    set(sqlite "${ROOT}/.work/sqlite/sqlite-amalgamation-3500400")
+endif()
+add_library(fthost SHARED entry.cpp ../host_test.cpp "${sqlite}/sqlite3.c")
+target_include_directories(fthost PRIVATE .. "${ROOT}/include" "${sqlite}")
+target_compile_features(fthost PRIVATE cxx_std_17)
+target_compile_options(fthost PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fexceptions;-Wno-unused-command-line-argument>)
+# 宿主刻意导出自己的 SQLite 接口，验证同进程内 SDK 的私有实现不被抢占。
+target_compile_definitions(fthost PRIVATE FT_HOST_SQLCIPHER=$<BOOL:${HOST_CIPHER}>
+    SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION)
+if(HOST_CIPHER)
+    # 加密实现只链接到独立测试宿主，SDK 的任务库不依赖此库。
+    set(ssl "${ROOT}/.work/host-deps/openssl")
+    target_include_directories(fthost PRIVATE "${ssl}/include")
+    target_compile_definitions(fthost PRIVATE SQLCIPHER_CRYPTO_OPENSSL SQLITE_HAS_CODEC SQLITE_TEMP_STORE=3
+        SQLITE_EXTRA_INIT=sqlcipher_extra_init SQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown)
+    target_link_libraries(fthost PRIVATE "${ssl}/lib/libcrypto.a")
+endif()
+target_link_directories(fthost PRIVATE "${ROOT}/.work/ohos-core")
+target_link_libraries(fthost PRIVATE ftcore)
+set_target_properties(fthost PROPERTIES C_VISIBILITY_PRESET default CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
+target_link_options(fthost PRIVATE -Wl,--no-undefined -Wl,--exclude-libs,ALL)

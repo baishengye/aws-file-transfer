@@ -1,0 +1,80 @@
+{
+  "schema": 10,
+  "scope": "flow",
+  "run": "856d30ee9b600bc0f981428c1b8128cd",
+  "start_utc": "2026-12-30T13:28:38+00:00",
+  "stages": [
+    {
+      "stage": "flowup1",
+      "status": "PASS",
+      "start_utc": "2026-12-30T13:29:03+00:00",
+      "detail": "bytes=5242880 sent=1 reused=0 complete=0 peak=1 sts=1 callbacks=2 initial=0",
+      "seconds": 5.0
+    },
+    {
+      "stage": "flowup2",
+      "status": "PASS",
+      "start_utc": "2026-12-30T13:29:08+00:00",
+      "detail": "bytes=13631488 sent=2 reused=1 complete=1 peak=2 sts=1 callbacks=4 initial=5242880 final=1",
+      "seconds": 5.094
+    },
+    {
+      "stage": "flowdown1",
+      "status": "PASS",
+      "start_utc": "2026-12-30T13:29:13+00:00",
+      "detail": "bytes=5242880 sent=1 reused=0 complete=0 peak=1 sts=1 callbacks=2 initial=0",
+      "seconds": 5.175
+    },
+    {
+      "stage": "flowdown2",
+      "status": "PASS",
+      "start_utc": "2026-12-30T13:29:18+00:00",
+      "detail": "bytes=13631488 sent=2 reused=1 complete=1 peak=2 sts=1 verified=13631488 ack=2 callbacks=4 initial=5242880 final=1",
+      "seconds": 5.098
+    },
+    {
+      "stage": "flowclean",
+      "status": "PASS",
+      "start_utc": "2026-12-30T13:29:23+00:00",
+      "detail": "deleted=404 maxrss_kib=136928",
+      "seconds": 1.698
+    }
+  ],
+  "events": [
+    0,
+    1739,
+    2054,
+    2079,
+    5498,
+    6336,
+    6787,
+    6869,
+    6933,
+    11376,
+    11741,
+    11763,
+    15738,
+    16567,
+    16953,
+    17143,
+    17155,
+    17204,
+    17230,
+    20573
+  ],
+  "status": "PASS",
+  "build": "PASS",
+  "installed_by_runner": true,
+  "hdc": "Ver: 3.2.0d",
+  "build_seconds": 15.954,
+  "build_exit": 0,
+  "har_sha256": "e844e49f6e8ff85f825b804dc1dae190bd7dd45c7a76b9f30b3cf2794dadb4a0",
+  "har_native_verified": true,
+  "signature_verified": true,
+  "local_hap_sha256": "bdd3a29c352dde3deff911ace873f610d4e3668ceeade3f8d4d483f1e076bb85",
+  "source_sha256": "177bbf0fd528abb312d6ea8fb0e4e3a57074b154fd4773e6806c917988f1beac",
+  "model": "ADY-AL10",
+  "api": "26",
+  "rustfs_version": "1.1.0",
+  "end_utc": "2026-12-30T13:29:25+00:00"
+}

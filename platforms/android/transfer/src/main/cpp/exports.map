@@ -1,0 +1,7 @@
+{
+  global:
+    Java_io_awsft_transfer_*;
+    Java_io_awsft_probe_*;
+  local:
+    *;
+};

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- 仅调试变体注册此入口。只有持有 DUMP 权限的调用方才能发起传输。 -->
+        <activity android:name=".ProbeActivity" android:exported="true"
+            android:permission="android.permission.DUMP" android:excludeFromRecents="true" />
+    </application>
+</manifest>

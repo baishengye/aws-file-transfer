@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "run": "930a9a761e9aae4f8affbccf95c05d61",
+  "sqlcipher_source_sha256": "ea0bf0b08f688ca5d9312b2e33e7f81b3f4ae54b5016fb062ae1f2632a30a1b9",
+  "start_utc": "2026-12-30T12:29:34+00:00",
+  "backends": [
+    {
+      "backend": "sqlite",
+      "stages": [
+        {
+          "stage": "host1",
+          "status": "PASS",
+          "detail": "backend=0 parallel=1 isolated=1"
+        },
+        {
+          "stage": "host2",
+          "status": "PASS",
+          "detail": "backend=0 reopened=1 integrity=1 key_checked=0"
+        },
+        {
+          "stage": "hostclean",
+          "status": "PASS",
+          "detail": ""
+        }
+      ],
+      "status": "PASS",
+      "host_sha256": "655cf8a6e6fb2ee601797527412e082a260e9a3123e5b77cfa83abfa5898e568",
+      "build": "PASS",
+      "build_seconds": 14.816,
+      "build_exit": 0,
+      "har_sha256": "75118c1b63ab4d3cb61a1739002c25a97ee7da97027d4a45dc7517a9dcb3129d",
+      "har_native_verified": true,
+      "signature_verified": true,
+      "local_hap_sha256": "9e180aa23b29ab4985c9bb3e137b6193c438415df015198b9af190fe9b2d5529",
+      "source_sha256": "4918a6ecf2b1fdca3cdcd7254f13d2b3bfcb07990c7ffbf0f976cc72ca784e3c",
+      "core_sha256": "6a7c5a223bb581a8519a61fa0e66f15a16a153b23478b80ab465e2042496a153",
+      "host_verified": true,
+      "installed_by_runner": true
+    },
+    {
+      "backend": "sqlcipher",
+      "stages": [
+        {
+          "stage": "host1",
+          "status": "PASS",
+          "detail": "backend=1 parallel=1 isolated=1"
+        },
+        {
+          "stage": "host2",
+          "status": "PASS",
+          "detail": "backend=1 reopened=1 integrity=1 key_checked=1"
+        },
+        {
+          "stage": "hostclean",
+          "status": "PASS",
+          "detail": ""
+        }
+      ],
+      "status": "PASS",
+      "host_sha256": "e07813c506d610695af7f5b08a71a7e644c6bf5fa7f2402d3bb6e2600ce2ef8d",
+      "build": "PASS",
+      "build_seconds": 5.42,
+      "build_exit": 0,
+      "har_sha256": "75118c1b63ab4d3cb61a1739002c25a97ee7da97027d4a45dc7517a9dcb3129d",
+      "har_native_verified": true,
+      "signature_verified": true,
+      "local_hap_sha256": "80da49dad726e455f801afe33f11cd849b52f9175b06251c5f23370fdaaf137f",
+      "source_sha256": "4918a6ecf2b1fdca3cdcd7254f13d2b3bfcb07990c7ffbf0f976cc72ca784e3c",
+      "core_sha256": "6a7c5a223bb581a8519a61fa0e66f15a16a153b23478b80ab465e2042496a153",
+      "host_verified": true,
+      "installed_by_runner": true
+    }
+  ],
+  "status": "PASS",
+  "sqlite_source_sha256": "e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8",
+  "host_crypto_sha256": "ebd7e73d71f8d5022e4c3d481186deddd764fc54e4c98c8c44750d4ad1c4c0ae",
+  "model": "ADY-AL10 ",
+  "api": "26",
+  "end_utc": "2026-12-30T12:30:30+00:00"
+}

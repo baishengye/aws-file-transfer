@@ -1,0 +1,8 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "dependencies": {
+    "aws-s3-file-transfer": "file:../../../.work/harmony-sdk-test/transfer.har",
+    "libs3probe.so": "file:./src/main/cpp/types/libs3probe"
+  }
+}

@@ -1,0 +1,717 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 46;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		00EAE4BE9809980157635033 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A2FF31335746198CF23AB0AA /* Foundation.framework */; };
+		0658FE73838DA26249898996 /* multipart_xml.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 95D0850027427A006EE5F874 /* multipart_xml.cpp */; };
+		160C0741FADDD83D3744E55B /* multipart.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1CB0930F6D3DCC5C01ADC2D0 /* multipart.cpp */; };
+		1C69FBE29616F6BCDF896372 /* ManualTransfer.m in Sources */ = {isa = PBXBuildFile; fileRef = B54ACEB1F860A153A0F3D536 /* ManualTransfer.m */; };
+		390A7491FB22BECEC20EDEFA /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BA2F90EF4F5735FD852B704A /* UIKit.framework */; };
+		3F4B5DE856F3487A9A5ED998 /* SelfTest.m in Sources */ = {isa = PBXBuildFile; fileRef = 8FB77B6BE2077CF23BFB2A64 /* SelfTest.m */; };
+		3FF1AE174F41CE5D2AF9749F /* task_store.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 48A07C8F13BFD7E74BF4BCAA /* task_store.cpp */; };
+		410D38BF7644FD1725EB3471 /* file_transfer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BF60A2FEAE5E86C8073382AE /* file_transfer.cpp */; };
+		45F423F1B8C25A0A642A82A3 /* file_transfer_s3.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1C14214AC59BE63BB13F60CD /* file_transfer_s3.cpp */; };
+		48DBC15601DF09D44E0398BC /* multipart.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 71BEC2CB8EFC6EC4A7DF5026 /* multipart.cpp */; };
+		5317A99CACA7CE916A7CD269 /* AWSFTFixture.h in Headers */ = {isa = PBXBuildFile; fileRef = 64F7F0295AA5951F9EEE4E26 /* AWSFTFixture.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		57C2FDDC85414BA0237F5016 /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = F178C80975CE7978F1CE2F4E /* main.m */; };
+		5DB1FA60258257970D26004C /* Network.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 67F49270834DF6B96E691A80 /* Network.framework */; };
+		5E936B1BEB4A5DC88449553A /* AWSFTTransfer.mm in Sources */ = {isa = PBXBuildFile; fileRef = F61D658E8F69E7732146BC1A /* AWSFTTransfer.mm */; };
+		75062316C2D6EC742E26BF19 /* AWSFTFixture.mm in Sources */ = {isa = PBXBuildFile; fileRef = 2630004B4071C9DA73120F0B /* AWSFTFixture.mm */; };
+		79B383A1E732C6A0E5F8BED4 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C15DC363B2B4B04138801AFD /* Security.framework */; };
+		90BAB79849C7FA1F01C2A1D4 /* file_transfer_multipart.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BE0F677A1DB81FF63D87A519 /* file_transfer_multipart.cpp */; };
+		ACDED32531EBDA871C358AB0 /* AWSFTDiagnostics.h in Headers */ = {isa = PBXBuildFile; fileRef = 9CEB010912138B316DA9F691 /* AWSFTDiagnostics.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		B02142DF5A5B5A3656B38245 /* CoreFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 82F49BC6FB6CF9E07879FC34 /* CoreFoundation.framework */; };
+		B2C495559523FE8DB07C5F6E /* AWSFTDependencies.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 65E1364975B174AEF3A53574 /* AWSFTDependencies.xcframework */; };
+		B94B5034064ED381B80EF62C /* UniformTypeIdentifiers.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 148D1AB371BDF629BA9F22B4 /* UniformTypeIdentifiers.framework */; };
+		B9E474E6EB5C7BA7BBAD265E /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = ACDAAD33643977BDAF5CC64A /* Foundation.framework */; };
+		C5E5215C72222699C12FA0F8 /* request_client.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1000AAA11D2ED17F6CA3B48C /* request_client.cpp */; };
+		CBB2692C5BD16BD4899D5C53 /* file_identity.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B1BE95006AD3EA24CCB40879 /* file_identity.cpp */; };
+		CC8D4166A50257E255615197 /* AWSFTDiagnostics.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 7865593188170953C624CD25 /* AWSFTDiagnostics.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		DC59EF5512D428E57CB1CB47 /* AWSFTDiagnostics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7865593188170953C624CD25 /* AWSFTDiagnostics.framework */; };
+		DDE9630A2610825488F55E7A /* ProbeController.m in Sources */ = {isa = PBXBuildFile; fileRef = 72B578C544611EEF087AE4DB /* ProbeController.m */; };
+		F74BCE1BE38D8111ECC3649C /* object_request.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0A10E45CE11AD79C9D6F0228 /* object_request.cpp */; };
+		FAC49C9E9CE47FC3840B0527 /* AWSFTTransfer.h in Headers */ = {isa = PBXBuildFile; fileRef = E3855B41D0E02FDD6BEC5B45 /* AWSFTTransfer.h */; settings = {ATTRIBUTES = (Public, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		8BA7DD64662EEDA55AF2CDF7 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F5E38F049C204C2CD912E1BB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F9B31D76F5631CC6B4861B4F;
+			remoteInfo = AWSFTDiagnostics;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		3E3578BFB443357FD2928090 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				CC8D4166A50257E255615197 /* AWSFTDiagnostics.framework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		05BBF3A8E82CA4ABD25756BA /* task_control.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = task_control.h; sourceTree = "<group>"; };
+		0A10E45CE11AD79C9D6F0228 /* object_request.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; path = object_request.cpp; sourceTree = "<group>"; };
+		0F915A8CBA99A09C11ADE62A /* request_client.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = request_client.h; sourceTree = "<group>"; };
+		0F94D3DBB1068D31FDCEFC47 /* ProbeController.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = ProbeController.h; sourceTree = "<group>"; };
+		1000AAA11D2ED17F6CA3B48C /* request_client.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; path = request_client.cpp; sourceTree = "<group>"; };
+		12CE848604C4ACA4DBE55CDC /* multipart.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = multipart.h; sourceTree = "<group>"; };
+		148D1AB371BDF629BA9F22B4 /* UniformTypeIdentifiers.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UniformTypeIdentifiers.framework; path = System/Library/Frameworks/UniformTypeIdentifiers.framework; sourceTree = SDKROOT; };
+		14E4CE52DBEBE78B73B5EF0A /* part_plan.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = part_plan.h; sourceTree = "<group>"; };
+		1C14214AC59BE63BB13F60CD /* file_transfer_s3.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; path = file_transfer_s3.cpp; sourceTree = "<group>"; };
+		1CB0930F6D3DCC5C01ADC2D0 /* multipart.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; path = multipart.cpp; sourceTree = "<group>"; };
+		2342E51E9A86EFDD216F0EE7 /* s3_target.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = s3_target.h; sourceTree = "<group>"; };
+		2630004B4071C9DA73120F0B /* AWSFTFixture.mm */ = {isa = PBXFileReference; includeInIndex = 1; path = AWSFTFixture.mm; sourceTree = "<group>"; };
+		2F7F7BCCAEA74F9AF520C159 /* recovery.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = recovery.h; sourceTree = "<group>"; };
+		48A07C8F13BFD7E74BF4BCAA /* task_store.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; path = task_store.cpp; sourceTree = "<group>"; };
+		493F18DF7476CB12FA7EC141 /* README.md */ = {isa = PBXFileReference; includeInIndex = 1; path = README.md; sourceTree = "<group>"; };
+		4991DCE7FD8B257E1431D1C9 /* multipart.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = multipart.h; sourceTree = "<group>"; };
+		49D49A1618A5A6FDA4227A1B /* file_transfer_multipart.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = file_transfer_multipart.h; sourceTree = "<group>"; };
+		515EC4526555BD1F9521DE65 /* README.md */ = {isa = PBXFileReference; includeInIndex = 1; path = README.md; sourceTree = "<group>"; };
+		64F7F0295AA5951F9EEE4E26 /* AWSFTFixture.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = AWSFTFixture.h; sourceTree = "<group>"; };
+		65E1364975B174AEF3A53574 /* AWSFTDependencies.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = wrapper.xcframework; path = AWSFTDependencies.xcframework; sourceTree = "<group>"; };
+		67F49270834DF6B96E691A80 /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Network.framework; path = System/Library/Frameworks/Network.framework; sourceTree = SDKROOT; };
+		71BEC2CB8EFC6EC4A7DF5026 /* multipart.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; path = multipart.cpp; sourceTree = "<group>"; };
+		72B578C544611EEF087AE4DB /* ProbeController.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = ProbeController.m; sourceTree = "<group>"; };
+		7865593188170953C624CD25 /* AWSFTDiagnostics.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = AWSFTDiagnostics.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		7BCB7FCB59AF734CD1DAD671 /* object_request.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = object_request.h; sourceTree = "<group>"; };
+		7D6ACF09FC825F84B24814AA /* multipart_xml.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = multipart_xml.h; sourceTree = "<group>"; };
+		82F49BC6FB6CF9E07879FC34 /* CoreFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreFoundation.framework; path = System/Library/Frameworks/CoreFoundation.framework; sourceTree = SDKROOT; };
+		869927E1D3DE87A7962C3269 /* file_identity.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = file_identity.h; sourceTree = "<group>"; };
+		8FB77B6BE2077CF23BFB2A64 /* SelfTest.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = SelfTest.m; sourceTree = "<group>"; };
+		95D0850027427A006EE5F874 /* multipart_xml.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; path = multipart_xml.cpp; sourceTree = "<group>"; };
+		987A7C4210EBBA5318C2A03F /* Exports.txt */ = {isa = PBXFileReference; includeInIndex = 1; path = Exports.txt; sourceTree = "<group>"; };
+		9A13E4E4392F1B2C5D313811 /* AWSFTProbe.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AWSFTProbe.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		9CEB010912138B316DA9F691 /* AWSFTDiagnostics.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = AWSFTDiagnostics.h; sourceTree = "<group>"; };
+		A2FF31335746198CF23AB0AA /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
+		ACDAAD33643977BDAF5CC64A /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
+		B1BE95006AD3EA24CCB40879 /* file_identity.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; path = file_identity.cpp; sourceTree = "<group>"; };
+		B54ACEB1F860A153A0F3D536 /* ManualTransfer.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = ManualTransfer.m; sourceTree = "<group>"; };
+		B573C2961A1D848BB8173710 /* minio_play.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; name = minio_play.h; path = ../../probes/minio_play.h; sourceTree = "<group>"; };
+		B79F6E0947ABDCD024751CDE /* task_store.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = task_store.h; sourceTree = "<group>"; };
+		BA2F90EF4F5735FD852B704A /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		BE0F677A1DB81FF63D87A519 /* file_transfer_multipart.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; path = file_transfer_multipart.cpp; sourceTree = "<group>"; };
+		BF60A2FEAE5E86C8073382AE /* file_transfer.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; path = file_transfer.cpp; sourceTree = "<group>"; };
+		C15DC363B2B4B04138801AFD /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		C424E039351C4765C092F49A /* file_transfer_s3.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = file_transfer_s3.h; sourceTree = "<group>"; };
+		CB338D6DE5AA9F8B673C4421 /* Transfer.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; path = Transfer.xcconfig; sourceTree = "<group>"; };
+		D7C050B72577C89B175D91AE /* multipart_retry.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = multipart_retry.h; sourceTree = "<group>"; };
+		D96287D13B8594047764355D /* credential_refresh.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = credential_refresh.h; sourceTree = "<group>"; };
+		D973B3768A2F8780A0A91AA4 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		DAADA94800EC9867A481FEE6 /* file_transfer.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = file_transfer.h; sourceTree = "<group>"; };
+		DB13FFA2F05B837366F9A053 /* ManualTransfer.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = ManualTransfer.h; sourceTree = "<group>"; };
+		E3855B41D0E02FDD6BEC5B45 /* AWSFTTransfer.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = AWSFTTransfer.h; sourceTree = "<group>"; };
+		F178C80975CE7978F1CE2F4E /* main.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+		F61D658E8F69E7732146BC1A /* AWSFTTransfer.mm */ = {isa = PBXFileReference; includeInIndex = 1; path = AWSFTTransfer.mm; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		1AA78C8BA2AF3FABE6C7D442 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				00EAE4BE9809980157635033 /* Foundation.framework in Frameworks */,
+				B2C495559523FE8DB07C5F6E /* AWSFTDependencies.xcframework in Frameworks */,
+				5DB1FA60258257970D26004C /* Network.framework in Frameworks */,
+				79B383A1E732C6A0E5F8BED4 /* Security.framework in Frameworks */,
+				B02142DF5A5B5A3656B38245 /* CoreFoundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CDA53071A6E5455DA4A82889 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B9E474E6EB5C7BA7BBAD265E /* Foundation.framework in Frameworks */,
+				390A7491FB22BECEC20EDEFA /* UIKit.framework in Frameworks */,
+				B94B5034064ED381B80EF62C /* UniformTypeIdentifiers.framework in Frameworks */,
+				DC59EF5512D428E57CB1CB47 /* AWSFTDiagnostics.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0AE2F9F226FCA836776A5812 /* Public C API */ = {
+			isa = PBXGroup;
+			children = (
+				DAADA94800EC9867A481FEE6 /* file_transfer.h */,
+				49D49A1618A5A6FDA4227A1B /* file_transfer_multipart.h */,
+				C424E039351C4765C092F49A /* file_transfer_s3.h */,
+			);
+			name = "Public C API";
+			path = ../../include;
+			sourceTree = "<group>";
+		};
+		16585BAEA3DB203F2A5DEDCB /* iOS SDK */ = {
+			isa = PBXGroup;
+			children = (
+				493F18DF7476CB12FA7EC141 /* README.md */,
+				E3855B41D0E02FDD6BEC5B45 /* AWSFTTransfer.h */,
+				F61D658E8F69E7732146BC1A /* AWSFTTransfer.mm */,
+				D43BF088416A1843F56683A7 /* Config */,
+				858FD92EF467D104F70B6B7C /* Vendor */,
+			);
+			name = "iOS SDK";
+			path = ../../platforms/ios;
+			sourceTree = "<group>";
+		};
+		1F4FEA10C692D885B578E4BA /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				9A13E4E4392F1B2C5D313811 /* AWSFTProbe.app */,
+				7865593188170953C624CD25 /* AWSFTDiagnostics.framework */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		3399A42512A48FACD71B5F78 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				ACDAAD33643977BDAF5CC64A /* Foundation.framework */,
+				BA2F90EF4F5735FD852B704A /* UIKit.framework */,
+				148D1AB371BDF629BA9F22B4 /* UniformTypeIdentifiers.framework */,
+				BE6C3F6F0EE8A261A97E7BB0 /* iOS */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		41AA583AC094A277FC26A7B5 /* AWSFTProbe */ = {
+			isa = PBXGroup;
+			children = (
+				F178C80975CE7978F1CE2F4E /* main.m */,
+				72B578C544611EEF087AE4DB /* ProbeController.m */,
+				B54ACEB1F860A153A0F3D536 /* ManualTransfer.m */,
+				8FB77B6BE2077CF23BFB2A64 /* SelfTest.m */,
+				0F94D3DBB1068D31FDCEFC47 /* ProbeController.h */,
+				DB13FFA2F05B837366F9A053 /* ManualTransfer.h */,
+				D973B3768A2F8780A0A91AA4 /* Info.plist */,
+				515EC4526555BD1F9521DE65 /* README.md */,
+			);
+			name = AWSFTProbe;
+			sourceTree = "<group>";
+		};
+		4CC76FCCFE77359D105FEBE2 /* adapters/sqlite */ = {
+			isa = PBXGroup;
+			children = (
+				48A07C8F13BFD7E74BF4BCAA /* task_store.cpp */,
+				B79F6E0947ABDCD024751CDE /* task_store.h */,
+			);
+			name = adapters/sqlite;
+			path = adapters/sqlite;
+			sourceTree = "<group>";
+		};
+		559D05E852185B8463DBF36D /* domain */ = {
+			isa = PBXGroup;
+			children = (
+				14E4CE52DBEBE78B73B5EF0A /* part_plan.h */,
+				2F7F7BCCAEA74F9AF520C159 /* recovery.h */,
+				05BBF3A8E82CA4ABD25756BA /* task_control.h */,
+			);
+			name = domain;
+			path = domain;
+			sourceTree = "<group>";
+		};
+		858FD92EF467D104F70B6B7C /* Vendor */ = {
+			isa = PBXGroup;
+			children = (
+				65E1364975B174AEF3A53574 /* AWSFTDependencies.xcframework */,
+			);
+			name = Vendor;
+			path = Vendor;
+			sourceTree = "<group>";
+		};
+		979A111C7DF3C9603DF6CAD2 /* Simulator Diagnostics */ = {
+			isa = PBXGroup;
+			children = (
+				9CEB010912138B316DA9F691 /* AWSFTDiagnostics.h */,
+				64F7F0295AA5951F9EEE4E26 /* AWSFTFixture.h */,
+				2630004B4071C9DA73120F0B /* AWSFTFixture.mm */,
+				B573C2961A1D848BB8173710 /* minio_play.h */,
+			);
+			name = "Simulator Diagnostics";
+			sourceTree = "<group>";
+		};
+		AE3787607C0D67FDCD6910EF /* ports */ = {
+			isa = PBXGroup;
+			children = (
+				12CE848604C4ACA4DBE55CDC /* multipart.h */,
+				7BCB7FCB59AF734CD1DAD671 /* object_request.h */,
+			);
+			name = ports;
+			path = ports;
+			sourceTree = "<group>";
+		};
+		BE6C3F6F0EE8A261A97E7BB0 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				A2FF31335746198CF23AB0AA /* Foundation.framework */,
+				67F49270834DF6B96E691A80 /* Network.framework */,
+				C15DC363B2B4B04138801AFD /* Security.framework */,
+				82F49BC6FB6CF9E07879FC34 /* CoreFoundation.framework */,
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
+		BFE216BB7C983BDE0CA2C33F = {
+			isa = PBXGroup;
+			children = (
+				41AA583AC094A277FC26A7B5 /* AWSFTProbe */,
+				979A111C7DF3C9603DF6CAD2 /* Simulator Diagnostics */,
+				16585BAEA3DB203F2A5DEDCB /* iOS SDK */,
+				0AE2F9F226FCA836776A5812 /* Public C API */,
+				E5F0A9498D4B98BCA5F98ED3 /* Transfer Engine */,
+				3399A42512A48FACD71B5F78 /* Frameworks */,
+				1F4FEA10C692D885B578E4BA /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		C3EF78601B231B6C7BEBAD50 /* runtime */ = {
+			isa = PBXGroup;
+			children = (
+				D96287D13B8594047764355D /* credential_refresh.h */,
+				1CB0930F6D3DCC5C01ADC2D0 /* multipart.cpp */,
+				4991DCE7FD8B257E1431D1C9 /* multipart.h */,
+			);
+			name = runtime;
+			path = runtime;
+			sourceTree = "<group>";
+		};
+		CAC125F89E36D788E5C47C5B /* api */ = {
+			isa = PBXGroup;
+			children = (
+				BF60A2FEAE5E86C8073382AE /* file_transfer.cpp */,
+				BE0F677A1DB81FF63D87A519 /* file_transfer_multipart.cpp */,
+				1C14214AC59BE63BB13F60CD /* file_transfer_s3.cpp */,
+				2342E51E9A86EFDD216F0EE7 /* s3_target.h */,
+			);
+			name = api;
+			path = api;
+			sourceTree = "<group>";
+		};
+		D3B349480264C3AEC035D6B8 /* adapters/aws_crt */ = {
+			isa = PBXGroup;
+			children = (
+				B1BE95006AD3EA24CCB40879 /* file_identity.cpp */,
+				869927E1D3DE87A7962C3269 /* file_identity.h */,
+				71BEC2CB8EFC6EC4A7DF5026 /* multipart.cpp */,
+				D7C050B72577C89B175D91AE /* multipart_retry.h */,
+				95D0850027427A006EE5F874 /* multipart_xml.cpp */,
+				7D6ACF09FC825F84B24814AA /* multipart_xml.h */,
+				0A10E45CE11AD79C9D6F0228 /* object_request.cpp */,
+				1000AAA11D2ED17F6CA3B48C /* request_client.cpp */,
+				0F915A8CBA99A09C11ADE62A /* request_client.h */,
+			);
+			name = adapters/aws_crt;
+			path = adapters/aws_crt;
+			sourceTree = "<group>";
+		};
+		D43BF088416A1843F56683A7 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				CB338D6DE5AA9F8B673C4421 /* Transfer.xcconfig */,
+				987A7C4210EBBA5318C2A03F /* Exports.txt */,
+			);
+			name = Config;
+			path = Config;
+			sourceTree = "<group>";
+		};
+		E5F0A9498D4B98BCA5F98ED3 /* Transfer Engine */ = {
+			isa = PBXGroup;
+			children = (
+				CAC125F89E36D788E5C47C5B /* api */,
+				559D05E852185B8463DBF36D /* domain */,
+				AE3787607C0D67FDCD6910EF /* ports */,
+				C3EF78601B231B6C7BEBAD50 /* runtime */,
+				4CC76FCCFE77359D105FEBE2 /* adapters/sqlite */,
+				D3B349480264C3AEC035D6B8 /* adapters/aws_crt */,
+			);
+			name = "Transfer Engine";
+			path = ../../src;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXHeadersBuildPhase section */
+		C0199D547A2AE89F7284411F /* Headers */ = {
+			isa = PBXHeadersBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				ACDED32531EBDA871C358AB0 /* AWSFTDiagnostics.h in Headers */,
+				5317A99CACA7CE916A7CD269 /* AWSFTFixture.h in Headers */,
+				FAC49C9E9CE47FC3840B0527 /* AWSFTTransfer.h in Headers */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXHeadersBuildPhase section */
+
+/* Begin PBXNativeTarget section */
+		998ECCFC598F8C12002197AB /* AWSFTProbe */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0420B7E63CDDD101640616EB /* Build configuration list for PBXNativeTarget "AWSFTProbe" */;
+			buildPhases = (
+				F7A29C4D47DACF17ADAA8417 /* Sources */,
+				CDA53071A6E5455DA4A82889 /* Frameworks */,
+				3D441BF027C2B765F6A8BD71 /* Resources */,
+				3E3578BFB443357FD2928090 /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				6E8C321889E563D4F6CF4C47 /* PBXTargetDependency */,
+			);
+			name = AWSFTProbe;
+			productName = AWSFTProbe;
+			productReference = 9A13E4E4392F1B2C5D313811 /* AWSFTProbe.app */;
+			productType = "com.apple.product-type.application";
+		};
+		F9B31D76F5631CC6B4861B4F /* AWSFTDiagnostics */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E4A25903A19E5BD7E885B2A7 /* Build configuration list for PBXNativeTarget "AWSFTDiagnostics" */;
+			buildPhases = (
+				C0199D547A2AE89F7284411F /* Headers */,
+				D46A09053D81351749F17488 /* Sources */,
+				1AA78C8BA2AF3FABE6C7D442 /* Frameworks */,
+				984E015878AB5E525B137F46 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AWSFTDiagnostics;
+			productName = AWSFTDiagnostics;
+			productReference = 7865593188170953C624CD25 /* AWSFTDiagnostics.framework */;
+			productType = "com.apple.product-type.framework";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		F5E38F049C204C2CD912E1BB /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 2650;
+			};
+			buildConfigurationList = F84324F48A377A9546066633 /* Build configuration list for PBXProject "AWSFTProbe" */;
+			compatibilityVersion = "Xcode 3.2";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = BFE216BB7C983BDE0CA2C33F;
+			minimizedProjectReferenceProxies = 0;
+			preferredProjectObjectVersion = 100;
+			productRefGroup = 1F4FEA10C692D885B578E4BA /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				998ECCFC598F8C12002197AB /* AWSFTProbe */,
+				F9B31D76F5631CC6B4861B4F /* AWSFTDiagnostics */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		3D441BF027C2B765F6A8BD71 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		984E015878AB5E525B137F46 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		D46A09053D81351749F17488 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				75062316C2D6EC742E26BF19 /* AWSFTFixture.mm in Sources */,
+				5E936B1BEB4A5DC88449553A /* AWSFTTransfer.mm in Sources */,
+				410D38BF7644FD1725EB3471 /* file_transfer.cpp in Sources */,
+				90BAB79849C7FA1F01C2A1D4 /* file_transfer_multipart.cpp in Sources */,
+				45F423F1B8C25A0A642A82A3 /* file_transfer_s3.cpp in Sources */,
+				160C0741FADDD83D3744E55B /* multipart.cpp in Sources */,
+				3FF1AE174F41CE5D2AF9749F /* task_store.cpp in Sources */,
+				CBB2692C5BD16BD4899D5C53 /* file_identity.cpp in Sources */,
+				48DBC15601DF09D44E0398BC /* multipart.cpp in Sources */,
+				0658FE73838DA26249898996 /* multipart_xml.cpp in Sources */,
+				F74BCE1BE38D8111ECC3649C /* object_request.cpp in Sources */,
+				C5E5215C72222699C12FA0F8 /* request_client.cpp in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F7A29C4D47DACF17ADAA8417 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				57C2FDDC85414BA0237F5016 /* main.m in Sources */,
+				DDE9630A2610825488F55E7A /* ProbeController.m in Sources */,
+				1C69FBE29616F6BCDF896372 /* ManualTransfer.m in Sources */,
+				3F4B5DE856F3487A9A5ED998 /* SelfTest.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		6E8C321889E563D4F6CF4C47 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = AWSFTDiagnostics;
+			target = F9B31D76F5631CC6B4861B4F /* AWSFTDiagnostics */;
+			targetProxy = 8BA7DD64662EEDA55AF2CDF7 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		29FE2356F1C563F4CF84A064 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = CB338D6DE5AA9F8B673C4421 /* Transfer.xcconfig */;
+			buildSettings = {
+				AWSFT_EXTRA_DEFINITIONS = "FT_PROBE_LOOPBACK=1 FT_PLAY_DIAGNOSTIC=1";
+				AWSFT_EXTRA_HEADERS = "\"$(AWSFT_ROOT)/probes\"";
+				CODE_SIGN_IDENTITY = "-";
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = io.awsft.diagnostics;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphonesimulator;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		2D08AC7025FD81110B202129 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = CB338D6DE5AA9F8B673C4421 /* Transfer.xcconfig */;
+			buildSettings = {
+				AWSFT_EXTRA_DEFINITIONS = "FT_PROBE_LOOPBACK=1 FT_PLAY_DIAGNOSTIC=1";
+				AWSFT_EXTRA_HEADERS = "\"$(AWSFT_ROOT)/probes\"";
+				CODE_SIGN_IDENTITY = "-";
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = io.awsft.diagnostics;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphonesimulator;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		52611B36F8DD7EDE7E80538A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CODE_SIGN_IDENTITY = "-";
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = io.awsft.iosprobe;
+				SDKROOT = iphonesimulator;
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		768FE44C1D4E4D12C864196D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphonesimulator;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		D61D351990F5A1290AF65763 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CODE_SIGN_IDENTITY = "-";
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = io.awsft.iosprobe;
+				SDKROOT = iphonesimulator;
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		ED10CF8936E6F5F54EC5CFA3 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphonesimulator;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		0420B7E63CDDD101640616EB /* Build configuration list for PBXNativeTarget "AWSFTProbe" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				52611B36F8DD7EDE7E80538A /* Release */,
+				D61D351990F5A1290AF65763 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E4A25903A19E5BD7E885B2A7 /* Build configuration list for PBXNativeTarget "AWSFTDiagnostics" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				29FE2356F1C563F4CF84A064 /* Release */,
+				2D08AC7025FD81110B202129 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F84324F48A377A9546066633 /* Build configuration list for PBXProject "AWSFTProbe" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				ED10CF8936E6F5F54EC5CFA3 /* Debug */,
+				768FE44C1D4E4D12C864196D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = F5E38F049C204C2CD912E1BB /* Project object */;
+}

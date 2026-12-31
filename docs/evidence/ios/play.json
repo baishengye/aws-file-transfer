@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "platform": "ios-simulator",
+  "model": "iPhone 17 Pro",
+  "mode": "play",
+  "start_utc": "2026-12-30T15:05:22+00:00",
+  "status": "PASS",
+  "stages": [
+    {
+      "stage": "small",
+      "status": "PASS",
+      "start_utc": "2026-12-30T15:05:24+00:00",
+      "checks": "bytes=65536 stale=1 sha256=1"
+    },
+    {
+      "stage": "cleanup",
+      "status": "PASS",
+      "start_utc": "2026-12-30T15:05:36+00:00",
+      "checks": "deleted=404 local=1"
+    }
+  ],
+  "probe_framework_sha256": "2b62400f4cbb645268146a38135f8141ddc3d255b3a1450b53b87198b6dd80e1",
+  "ios": "26.5",
+  "end_utc": "2026-12-30T15:05:43+00:00"
+}

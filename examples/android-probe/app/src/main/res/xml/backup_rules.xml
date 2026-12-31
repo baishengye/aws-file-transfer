@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 9 至 11 使用旧版备份规则，同样排除整个 files 目录。 -->
+<full-backup-content>
+    <exclude domain="file" path="." />
+</full-backup-content>

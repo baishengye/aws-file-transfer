@@ -1,0 +1,200 @@
+{
+  "schema": 9,
+  "run": "1df5d6d7537bfa2145b987ed81a4aa7a",
+  "start_utc": "2026-12-30T12:59:45+00:00",
+  "status": "PASS",
+  "stages": [
+    {
+      "stage": "roundtrip",
+      "start_utc": "2026-12-30T13:00:12+00:00",
+      "status": "PASS",
+      "detail": "bytes=65536 anonymous=403 deleted=404 offset64=1 sts=1 maxrss_kib=88096",
+      "seconds": 1.5
+    },
+    {
+      "stage": "upload1",
+      "start_utc": "2026-12-30T13:00:13+00:00",
+      "status": "PASS",
+      "detail": "confirmed=1 bytes=5242880 interrupted=1",
+      "seconds": 1.674
+    },
+    {
+      "stage": "upload2",
+      "start_utc": "2026-12-30T13:00:15+00:00",
+      "status": "PASS",
+      "detail": "reused=1 sent=2,3 pages=3 peak=2 overlap_us=159635 sts=1 maxrss_kib=93684",
+      "seconds": 1.451
+    },
+    {
+      "stage": "download1",
+      "start_utc": "2026-12-30T13:00:17+00:00",
+      "status": "PASS",
+      "detail": "confirmed=1,3 missing=2 bytes=8388608 peak=2 sts=1 maxrss_kib=97952",
+      "seconds": 1.462
+    },
+    {
+      "stage": "download2",
+      "start_utc": "2026-12-30T13:00:18+00:00",
+      "status": "PASS",
+      "detail": "repaired=2 verified=13631488 changed=412 rejected=200 missing_refetch=3 enospc=1 sync_error=1 durable=1 published=1 reset_epoch=3 sts=1 maxrss_kib=102504",
+      "seconds": 3.612
+    },
+    {
+      "stage": "faults",
+      "start_utc": "2026-12-30T13:00:22+00:00",
+      "status": "PASS",
+      "detail": "reused=3 repaired=1,2 verified=13631488 recovered_complete=1 sts=1 maxrss_kib=100964",
+      "seconds": 5.085
+    },
+    {
+      "stage": "refresh",
+      "start_utc": "2026-12-30T13:00:27+00:00",
+      "status": "PASS",
+      "detail": "workers=2 refreshes=1 stale=1 refused=1 sts=1 maxrss_kib=157260",
+      "seconds": 2.581
+    },
+    {
+      "stage": "pause",
+      "start_utc": "2026-12-30T13:00:29+00:00",
+      "status": "PASS",
+      "detail": "confirmed=1 paused=1 stale=1 sts=1 maxrss_kib=87972",
+      "seconds": 2.561
+    },
+    {
+      "stage": "resume",
+      "start_utc": "2026-12-30T13:00:32+00:00",
+      "status": "PASS",
+      "detail": "resumed=1 repaired=2 canceled=1 stale=1 listed=404 sts=1 maxrss_kib=87732",
+      "seconds": 2.591
+    },
+    {
+      "stage": "identity",
+      "start_utc": "2026-12-30T13:00:34+00:00",
+      "status": "PASS",
+      "detail": "known_digest=1 reopened=1 changed_same_size=1 nonseekable=1",
+      "seconds": 1.445
+    },
+    {
+      "stage": "abort",
+      "start_utc": "2026-12-30T13:00:36+00:00",
+      "status": "PASS",
+      "detail": "serial=2 peak=1 aborted=204 listed=404 blocked=1 sts=1 maxrss_kib=87448",
+      "seconds": 2.541
+    },
+    {
+      "stage": "reconnect",
+      "start_utc": "2026-12-30T13:00:38+00:00",
+      "status": "PASS",
+      "detail": "refused=1 retry_count=1 verified=5242880 sts=1 maxrss_kib=103400 tunnel_restored=1",
+      "seconds": 6.832
+    },
+    {
+      "stage": "small",
+      "start_utc": "2026-12-30T13:00:45+00:00",
+      "status": "PASS",
+      "detail": "bytes=65536 stale=1 unchanged=1 sts=1",
+      "seconds": 1.56
+    },
+    {
+      "stage": "mpup1",
+      "start_utc": "2026-12-30T13:00:47+00:00",
+      "status": "PASS",
+      "detail": "bytes=5242880 sent=1 reused=0 complete=0 peak=1 sts=1",
+      "seconds": 2.519
+    },
+    {
+      "stage": "mpup2",
+      "start_utc": "2026-12-30T13:00:49+00:00",
+      "status": "PASS",
+      "detail": "bytes=13631488 sent=2 reused=1 complete=1 peak=2 sts=1",
+      "seconds": 2.548
+    },
+    {
+      "stage": "mpdown1",
+      "start_utc": "2026-12-30T13:00:52+00:00",
+      "status": "PASS",
+      "detail": "bytes=5242880 sent=1 reused=0 complete=0 peak=1 sts=1",
+      "seconds": 2.785
+    },
+    {
+      "stage": "mpdown2",
+      "start_utc": "2026-12-30T13:00:55+00:00",
+      "status": "PASS",
+      "detail": "bytes=13631488 sent=2 reused=1 complete=1 peak=2 sts=1 verified=13631488 ack=2",
+      "seconds": 3.057
+    },
+    {
+      "stage": "mpcontrol",
+      "start_utc": "2026-12-30T13:00:58+00:00",
+      "status": "PASS",
+      "detail": "paused=2 resumed=2 canceled=2 cleaned=2 protected=1 uncertain=1 sts=1",
+      "seconds": 3.629
+    },
+    {
+      "stage": "mpverify",
+      "start_utc": "2026-12-30T13:01:01+00:00",
+      "status": "PASS",
+      "detail": "reused=3 sent=0 verified=13631488 ack=1 sts=1",
+      "seconds": 2.803
+    },
+    {
+      "stage": "mpfault",
+      "start_utc": "2026-12-30T13:01:04+00:00",
+      "status": "PASS",
+      "detail": "ignored=1 expired=2 denied=1 drop=1 recovered=3 renewed=3 refreshes=1 verified=13631488 busy=1 closed=1 sts=1",
+      "seconds": 5.526
+    },
+    {
+      "stage": "store1",
+      "start_utc": "2026-12-30T13:01:10+00:00",
+      "status": "PASS",
+      "detail": "isolated=1 confirmed=5242880 duplicate=1 rollback=1",
+      "seconds": 1.575
+    },
+    {
+      "stage": "store2",
+      "start_utc": "2026-12-30T13:01:11+00:00",
+      "status": "PASS",
+      "detail": "reopened=1 stale=1 pending=1 isolated=1",
+      "seconds": 1.463
+    },
+    {
+      "stage": "store3",
+      "start_utc": "2026-12-30T13:01:13+00:00",
+      "status": "PASS",
+      "detail": "acknowledged=1 idempotent=1 isolated=1 download_ack=1",
+      "seconds": 1.472
+    },
+    {
+      "stage": "large",
+      "start_utc": "2026-12-30T13:01:14+00:00",
+      "status": "PASS",
+      "detail": "verified=209715200 parts=25 peak=1 retry_count=0 limit_bytes=16777216 after_limit=1 sts=1 maxrss_kib=92124",
+      "seconds": 43.985
+    },
+    {
+      "stage": "cleanup",
+      "start_utc": "2026-12-30T13:01:58+00:00",
+      "status": "PASS",
+      "detail": "deleted=404 maxrss_kib=87288",
+      "seconds": 1.53
+    }
+  ],
+  "scope": "large",
+  "installed_by_runner": true,
+  "build": "PASS",
+  "hdc": "Ver: 3.2.0d",
+  "build_seconds": 17.059,
+  "build_exit": 0,
+  "har_sha256": "b6f09ed57beef7d7ed7f6d45ebf7257f185011e6c9917ec5943eac3ea34b168f",
+  "har_native_verified": true,
+  "signature_verified": true,
+  "local_hap_sha256": "8caa60eef8c5a3f4f60a805487def8b4cbda414508e788c7da5c25d3ca8c10d0",
+  "source_sha256": "9b2a8bbb88ffdb5a7ccbac28128b4b4e1153153d1482364640e421f7756284ff",
+  "model": "ADY-AL10",
+  "api": "26",
+  "rustfs_version": "1.1.0",
+  "reconnections": 0,
+  "audit": "PASS",
+  "end_utc": "2026-12-30T13:02:00+00:00"
+}

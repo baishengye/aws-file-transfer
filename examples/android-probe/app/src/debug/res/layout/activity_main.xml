@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:fillViewport="true" android:fitsSystemWindows="true">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:padding="16dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:orientation="horizontal">
+            <ImageView android:layout_width="44dp" android:layout_height="44dp"
+                android:src="@drawable/ic_transfer" android:importantForAccessibility="no" />
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:orientation="vertical" android:layout_marginStart="12dp">
+                <TextView style="@style/TransferHeading" android:text="@string/transfer_title" android:textSize="23sp" />
+                <TextView android:id="@+id/transfer_route" style="@style/Body"
+                    android:text="@string/play_route" android:textSize="13sp" />
+            </LinearLayout>
+            <Button android:id="@+id/check_store" style="@style/Link" android:text="@string/check_store" />
+        </LinearLayout>
+        <RadioGroup android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:saveEnabled="false" android:layout_marginTop="6dp">
+            <RadioButton android:id="@+id/route_play" android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:minHeight="48dp" android:saveEnabled="false"
+                android:text="@string/route_play" android:buttonTint="@color/accent" />
+            <RadioButton android:id="@+id/route_usb" android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:minHeight="48dp" android:saveEnabled="false"
+                android:text="@string/route_usb" android:buttonTint="@color/accent" />
+        </RadioGroup>
+        <TextView android:id="@+id/privacy" style="@style/Body" android:text="@string/play_privacy"
+            android:textSize="14sp" android:textColor="@color/warning" android:paddingHorizontal="4dp" />
+        <LinearLayout style="@style/TransferCard">
+            <TextView android:id="@+id/file_name" style="@style/TransferHeading" android:maxLines="1"
+                android:ellipsize="middle" android:saveEnabled="false" android:text="@string/no_file" />
+            <TextView android:id="@+id/file_size" style="@style/Body" android:textSize="14sp"
+                android:layout_marginTop="4dp" android:text="@string/pick_help" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="horizontal" android:layout_marginTop="14dp">
+                <Button android:id="@+id/pick_file" style="@style/Option" android:text="@string/pick_file" />
+                <Button android:id="@+id/generate_sample" style="@style/Option"
+                    android:layout_marginStart="10dp" android:text="@string/generate_sample" />
+            </LinearLayout>
+        </LinearLayout>
+        <LinearLayout style="@style/TransferCard">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:gravity="center_vertical" android:orientation="horizontal">
+                <TextView android:id="@+id/transfer_stage" style="@style/TransferHeading"
+                    android:layout_width="0dp" android:layout_weight="1" android:accessibilityLiveRegion="polite" />
+                <TextView android:id="@+id/transfer_percent" style="@style/TransferHeading"
+                    android:layout_width="wrap_content" android:textColor="@color/accent" android:textSize="30sp" />
+            </LinearLayout>
+            <ProgressBar android:id="@+id/transfer_progress" style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent" android:layout_height="12dp"
+                android:layout_marginVertical="8dp" android:max="1000" android:saveEnabled="false"
+                android:progressTint="@color/accent" android:progressBackgroundTint="#DCE6F1" />
+            <TextView android:id="@+id/transfer_size" style="@style/Body" android:textColor="@color/ink" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="horizontal" android:layout_marginTop="10dp">
+                <TextView android:id="@+id/transfer_speed" style="@style/Body" android:textSize="13sp"
+                    android:layout_width="0dp" android:layout_weight="3" />
+                <TextView android:id="@+id/transfer_eta" style="@style/Body" android:textSize="13sp"
+                    android:layout_width="0dp" android:layout_weight="2" android:gravity="end" />
+            </LinearLayout>
+            <View android:layout_width="match_parent" android:layout_height="1dp"
+                android:layout_marginVertical="12dp" android:background="#E8EEF5" />
+            <TextView android:id="@+id/transfer_note" style="@style/Body"
+                android:minLines="2" android:textSize="14sp" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="14dp" android:orientation="horizontal">
+            <Button android:id="@+id/start_upload" style="@style/Action" android:text="@string/start_upload" />
+            <Button android:id="@+id/start_download" style="@style/Action"
+                android:layout_marginStart="10dp" android:text="@string/start_download" />
+        </LinearLayout>
+        <Button android:id="@+id/reset" style="@style/Link" android:layout_gravity="center_horizontal"
+            android:layout_marginTop="4dp" android:text="@string/reset" />
+    </LinearLayout>
+</ScrollView>

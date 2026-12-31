@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "platform": "android",
+  "scope": "p0",
+  "start_utc": "2026-12-31T00:55:16+00:00",
+  "status": "PASS",
+  "stages": [
+    {
+      "stage": "up1",
+      "status": "PASS",
+      "start_utc": "2026-12-31T00:55:39+00:00",
+      "detail": "bytes=5242880 sent=1 reused=0 complete=0 sts=1 paused=1 callbacks=2 initial=0",
+      "process_bits": 32
+    },
+    {
+      "stage": "up2",
+      "status": "PASS",
+      "start_utc": "2026-12-31T00:55:42+00:00",
+      "detail": "bytes=13631488 sent=2 reused=1 complete=1 sts=1 resumed=1 callbacks=4 initial=5242880 final=1",
+      "process_bits": 32
+    },
+    {
+      "stage": "down1",
+      "status": "PASS",
+      "start_utc": "2026-12-31T00:55:44+00:00",
+      "detail": "bytes=5242880 sent=1 reused=0 complete=0 sts=1 paused=1 callbacks=2 initial=0",
+      "process_bits": 32
+    },
+    {
+      "stage": "down2",
+      "status": "PASS",
+      "start_utc": "2026-12-31T00:55:47+00:00",
+      "detail": "bytes=13631488 sent=2 reused=1 complete=1 sts=1 resumed=1 callbacks=4 initial=5242880 final=1 verified=13631488 ack=2",
+      "process_bits": 32
+    },
+    {
+      "stage": "p0",
+      "status": "PASS",
+      "start_utc": "2026-12-31T00:55:49+00:00",
+      "counts": {
+        "ignored": 1,
+        "expired": 2,
+        "denied": 1,
+        "drop": 1,
+        "recovered": 3,
+        "renewed": 3
+      },
+      "detail": "assets=4 small=65536 stale=1 canceled=1 meters=2 refreshes=1 recovered=3 verified=13631488 off_t=64 sparse=4294967393",
+      "process_bits": 32
+    },
+    {
+      "stage": "cleanup",
+      "status": "PASS",
+      "start_utc": "2026-12-31T00:55:55+00:00",
+      "detail": "deleted=404 local=1",
+      "process_bits": 32
+    }
+  ],
+  "packaged_abis": [
+    "arm64-v8a",
+    "armeabi-v7a"
+  ],
+  "aar_sha256": "028632b93ac6ad6ca3086b022fddb563e51e8b6b48aeb16439ee20d6a6f933d7",
+  "apk_sha256": "cb630c4299c1feefd9001c1d4fd3f94d3605c4e4d6af5ae82072e1dfa85db848",
+  "signature_verified": true,
+  "native_verified": true,
+  "model": "CMR-W09",
+  "api": "28",
+  "abi": "armeabi-v7a",
+  "installed_verified": true,
+  "rustfs_version": "1.1.0",
+  "end_utc": "2026-12-31T00:55:56+00:00"
+}

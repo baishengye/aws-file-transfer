@@ -1,0 +1,12 @@
+{
+    global:
+        ft_s3_put_fd;
+        ft_s3_get_fd;
+        ft_s3_upload_fd;
+        ft_s3_upload_fd_observed;
+        ft_s3_verify_upload_fd;
+        ft_s3_download_file;
+        ft_s3_download_file_observed;
+        ft_s3_cleanup_cancelled;
+    local: *;
+};

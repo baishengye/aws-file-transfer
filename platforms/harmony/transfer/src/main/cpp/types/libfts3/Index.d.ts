@@ -1,0 +1,143 @@
+/** 本次调用使用的存储目标及临时授权。凭证应仅存于内存，避免记录或序列化整个对象。 */
+export interface S3Target {
+  /** HTTPS 服务端点，仅含协议、主机及可选端口。诊断包另允许指定端口的本机回环 HTTP。 */
+  readonly endpoint: string;
+  /** 用于 SigV4 签名的存储区域。 */
+  readonly region: string;
+  /** 路径式寻址使用的存储桶名称。 */
+  readonly bucket: string;
+  /** 未经 URL 转义的对象键，最多 1024 个 UTF-8 字节，由 SDK 编码。 */
+  readonly objectKey: string;
+  /** 临时访问密钥标识，与本次会话的密钥和令牌配套使用。 */
+  readonly accessKeyId: string;
+  /** 临时访问密钥，仅用于请求签名。 */
+  readonly secretAccessKey: string;
+  /** 与临时访问密钥一起签发的会话令牌。 */
+  readonly sessionToken: string;
+  /** 临时凭证到期时间，使用 Unix 时间戳，单位为秒。 */
+  readonly expirationUnixSeconds: number;
+}
+
+/** 整文件请求只有一次远端确认。开始时总长度未知，成功后才报告完整字节数。 */
+export interface SmallObjectProgress {
+  /** 开始时为 null，成功后为十进制的对象字节数。 */
+  readonly totalBytes: string | null;
+  /** 开始时为字符串 0，成功后为完整字节数。 */
+  readonly confirmedBytes: string;
+  /** 仅在整次请求成功后为 true。空文件也以此字段判断完成。 */
+  readonly completed: boolean;
+}
+
+/** 整文件请求成功后返回的元数据。 */
+export interface S3Result {
+  /** 上传或下载的对象字节数。 */
+  readonly bytes: number;
+  /** 成功响应的 HTTP 状态码。 */
+  readonly httpStatus: number;
+  /** 服务端返回的 ETag，包含双引号，可直接用作条件下载的 expectedETag。 */
+  readonly etag: string;
+}
+
+/** 分片传输的任务标识和调度参数。所有字段必填，数值参数均为整数。 */
+export interface TransferOptions {
+  /** 已存在的应用私有目录绝对路径，最多 4095 个 UTF-8 字节。任务库和下载文件位于该目录下。 */
+  readonly directory: string;
+  /** 用于隔离环境、租户和账号的非空标识，最多 100 个 UTF-8 字节，不得包含凭证。 */
+  readonly scope: string;
+  /** 在同一 scope 内唯一的稳定任务 ID，长度为 1 至 255 个 UTF-8 字节。 */
+  readonly taskId: string;
+  /** 单位为字节。上传片长 5 至 8 MiB，下载段长 256 KiB 至 8 MiB。末片可以更短，恢复和清理沿用原值。 */
+  readonly partBytes: number;
+  /** 同时在途的分片请求上限，取 1 或 2。 */
+  readonly concurrency: number;
+  /** 本次调用最多传输的片数。0 表示处理全部剩余分片，1 至 10000 表示分批处理。 */
+  readonly maxParts: number;
+}
+
+/** 本次分片传输结束时的进度。两个字节数字段用十进制字符串保留 64 位整数精度。 */
+export interface TransferProgress {
+  /** 任务的总字节数。 */
+  readonly totalBytes: string;
+  /** 截至本次调用结束，所有已确认分片的字节数之和。 */
+  readonly confirmedBytes: string;
+  /** 本次调用实际传输的片数。 */
+  readonly transferredParts: number;
+  /** 本次调用复用的已确认片数。 */
+  readonly reusedParts: number;
+  /** 整个任务是否完成。仅完成当前批次时为 false，宿主可继续调用。 */
+  readonly completed: boolean;
+  /** 完成时返回带双引号的对象 ETag，未完成时为空字符串。 */
+  readonly etag: string;
+  /** 本次调用观测到的在途请求并发峰值。 */
+  readonly peakInFlight: number;
+}
+
+/** 客户端订阅事件。只包含任务标识和计数，不包含文件内容或授权。 */
+export interface TransferProgressEvent {
+  /** 任务所属的隔离范围。 */
+  readonly scope: string;
+  /** 宿主指定的任务 ID。 */
+  readonly taskId: string;
+  /** 上传或下载。 */
+  readonly direction: 'upload' | 'download';
+  /** 本次通知对应的进度快照。 */
+  readonly progress: TransferProgress;
+}
+
+/**
+ * 异步上传最多 8 MiB 的普通文件。原生桥复制描述符，原描述符由调用方关闭。
+ * @param target 目标对象和临时写入凭证。
+ * @param fd 可读且支持按偏移读取的文件描述符。
+ * @param caDirectory 由 ArkTS 包装层取得的系统 CA 目录绝对路径。
+ * @returns Promise 返回传输结果。凭证已过期时以 FT_EXPIRED 拒绝，文件过大时以 FT_TOO_LARGE 拒绝。
+ */
+export const put: (target: S3Target, fd: number, caDirectory: string) => Promise<S3Result>;
+/**
+ * 异步下载最多 8 MiB 的对象。原描述符由调用方关闭，临时文件仅在成功后发布。
+ * @param target 目标对象和临时读取凭证。
+ * @param fd 新建私有空文件的可写描述符，禁止追加模式及多个硬链接。
+ * @param expectedETag 含双引号的预期 ETag，用于 If-Match。
+ * @param caDirectory 由 ArkTS 包装层取得的系统 CA 目录绝对路径。
+ * @returns Promise 返回传输结果。版本不符时以 FT_CHANGED 拒绝，文件不可写时以 FT_FILE_ERROR 拒绝。
+ */
+export const get: (target: S3Target, fd: number, expectedETag: string, caDirectory: string) => Promise<S3Result>;
+/**
+ * 创建或继续分片上传。调用方负责关闭原描述符。
+ * @param target 目标对象与临时凭证。
+ * @param fd 支持按偏移读取的普通文件描述符。
+ * @param options 本次传输的任务标识和调度参数。
+ * @param caDirectory ArkTS 包装层取得的系统 CA 目录绝对路径。
+ * @param onProgress 可选的分片进度通知，数据已写入任务库。
+ * @returns Promise 返回进度。合并结果无法确认时以 FT_UNCERTAIN 拒绝。
+ */
+export const upload: (target: S3Target, fd: number, options: TransferOptions, caDirectory: string,
+  onProgress?: (progress: TransferProgress) => void) => Promise<TransferProgress>;
+/**
+ * 核实合并结果未知的上传，只用 HEAD 和逐段条件 GET 读取对象，不重发合并请求。
+ * 宿主应先确认对象键归属和独占写入权。内容一致无法证明对象由本次上传创建。
+ * @param target 原存储目标和具备对象读取权限的临时凭证。
+ * @param fd 上传时使用的源文件描述符，须支持按偏移读取。原生桥复制 fd，宿主关闭原描述符并保持源文件内容不变。
+ * @param options 原任务标识和分片大小。核对完整对象，不受 maxParts 限制。
+ * @param caDirectory ArkTS 包装层取得的系统 CA 目录绝对路径。
+ * @returns 全部内容一致时将任务标记成功并返回进度。阶段不符时以 FT_CONFLICT 拒绝，内容变化时以 FT_CHANGED 拒绝。
+ */
+export const verifyUpload: (target: S3Target, fd: number, options: TransferOptions, caDirectory: string) => Promise<TransferProgress>;
+/**
+ * 创建或继续分段下载。
+ * @param target 目标对象与临时凭证。
+ * @param destination 应用私有目录下尚不存在的单个文件名。
+ * @param options 本次传输的任务标识和调度参数。
+ * @param caDirectory ArkTS 包装层取得的系统 CA 目录绝对路径。
+ * @param onProgress 可选的分片进度通知，数据已写入任务库。
+ * @returns Promise 返回进度。参数不合法时以 FT_INVALID 拒绝。
+ */
+export const download: (target: S3Target, destination: string, options: TransferOptions, caDirectory: string,
+  onProgress?: (progress: TransferProgress) => void) => Promise<TransferProgress>;
+/**
+ * 清理已取消任务的远端上传会话或本地下载临时文件，允许重复调用。
+ * @param target 原目标及有效临时凭证。上传任务需要终止分片上传的权限。
+ * @param options 与原任务一致的目录、scope、任务 ID 和分片大小。
+ * @param caDirectory ArkTS 包装层取得的系统 CA 目录绝对路径。
+ * @returns 清理后 Promise 完成。尚未取消时以 FT_CONFLICT 拒绝，收到 FT_BUSY 时待原任务结束后重试。
+ */
+export const cleanup: (target: S3Target, options: TransferOptions, caDirectory: string) => Promise<void>;

@@ -1,0 +1,713 @@
+// 链接公开 C 接口与真实任务库，仅替换网络和指纹端口。各次启动不共享内存。
+#include "file_transfer_multipart.h"
+#include "ports/multipart.h"
+#include "ports/object_request.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <fcntl.h>
+#include <fstream>
+#include <mutex>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+
+#define CHECK(expr) do { if (!(expr)) { \
+    std::fprintf(stderr, "%s:%d: %s failed\n", __FILE__, __LINE__, #expr); \
+    std::exit(EXIT_FAILURE); \
+} } while (0)
+#define EXPECT(expr, expected) do { \
+    const ft_status rc = (expr); \
+    if (rc != (expected)) { \
+        std::fprintf(stderr, "%s:%d: %s returned %d, expected %s\n", __FILE__, __LINE__, \
+                     #expr, static_cast<int>(rc), #expected); \
+        std::exit(EXIT_FAILURE); \
+    } \
+} while (0)
+
+namespace {
+using std::string;
+constexpr size_t MiB = 1024 * 1024, total = 13 * MiB, unit = 5 * MiB;
+constexpr char session[] = "upload-A", object[] = "remote/object", destination[] = "finished.bin";
+constexpr char path[] = "/fixture-bucket/docs/data%20%2B%25";
+// 核实请求只拿到不透明的版本号，不能根据源文件摘要猜测远端内容。
+constexpr char verifiedTag[] = "\"opaque-version-3\"";
+
+// 数据和上传会话保存在本用例的 remote 子目录，下一进程必须复用原会话。
+bool exists(const string& name) { return access(name.c_str(), F_OK) == 0; }
+
+string load(const string& name) {
+    std::ifstream file(name, std::ios::binary | std::ios::ate);
+    CHECK(file && file.tellg() >= 0);
+    string data(static_cast<size_t>(file.tellg()), '\0');
+    CHECK(file.seekg(0) && file.read(data.data(), data.size()));
+    return data;
+}
+
+void save(const string& name, const string& data) {
+    std::ofstream file(name, std::ios::binary | std::ios::trunc);
+    CHECK(file.write(data.data(), data.size()) && file.flush());
+}
+
+string partPath(uint32_t n) { return "remote/" + std::to_string(n); }
+string etag(const string& data) { return "\"" + ft::mp::digest(data).substr(0, 32) + "\""; }
+
+struct {
+    std::mutex lock;
+    std::vector<uint32_t> sent, read;
+    int creates = 0, completes = 0, lists = 0, heads = 0, connections = 0, expirations = 0;
+    int aborts = 0, alreadyGone = 0;
+    uint32_t sampledPeak = 0;
+    bool expectAbort = false;
+    bool loseReply = false;
+    bool expireBeforeComplete = false;
+    bool holdUpload = false;
+    bool verifying = false;
+    bool changeLastHead = false;
+    bool changeLastSize = false;
+    bool changeDuringRead = false;
+    bool changeSourceAtLastHead = false;
+    string competingFile;
+} calls;
+
+void checkSession(const string& id) {
+    CHECK(id == session && load("remote/session") == session);
+}
+
+class Remote final : public ft::mp::Transport {
+public:
+    string create() override {
+        CHECK(!exists("remote/session") && !exists(object));
+        ++calls.creates;
+        save("remote/session", session);
+        return session;
+    }
+
+    ft::Receipts list(const string& id, uint32_t count) override {
+        checkSession(id);
+        ++calls.lists;
+        CHECK(count == 3);
+        ft::Receipts receipts;
+        for (uint32_t n = 1; n <= count; ++n) {
+            if (!exists(partPath(n))) continue;
+            const auto data = load(partPath(n));
+            receipts.emplace(n, ft::Receipt{data.size(), etag(data)});
+        }
+        return receipts;
+    }
+
+    string send(const string& id, uint32_t n, const string& data) override {
+        checkSession(id);
+        CHECK(n >= 1 && n <= 3 && data.size() == (n == 3 ? 3 * MiB : unit));
+        if (calls.holdUpload) {
+            // 在首片请求期间阻塞，让另一个进程尝试接管同一个任务。
+            CHECK(std::puts("sending") >= 0 && std::fflush(stdout) == 0);
+            CHECK(std::getchar() == 'x');
+        }
+        const auto tag = etag(data);
+        std::lock_guard<std::mutex> guard(calls.lock);
+        calls.sent.push_back(n);
+        save(partPath(n), data);
+        return tag;
+    }
+
+    string complete(const string& id, const ft::Receipts& parts) override {
+        checkSession(id);
+        CHECK(parts.size() == 3 && !exists(object));
+        // 凭据检查发生在发送前。区别于下方已合并但响应丢失的不可重放场景。
+        if (calls.expireBeforeComplete) {
+            ++calls.expirations;
+            throw ft::mp::Failure{FT_EXPIRED};
+        }
+        ++calls.completes;
+        string merged;
+        for (const auto& [n, receipt] : parts) {
+            const auto data = load(partPath(n));
+            CHECK(receipt.length == data.size() && receipt.etag == etag(data));
+            merged += data;
+        }
+        CHECK(merged.size() == total);
+        save(object, merged);
+        CHECK(unlink("remote/session") == 0);
+        // 先完成远端操作再模拟响应丢失。再次合并或重新建会话会直接导致测试失败。
+        if (calls.loseReply) throw ft::mp::Failure{FT_S3_FAILED};
+        return etag(merged);
+    }
+
+    void abort(const string& id) override {
+        CHECK(calls.expectAbort && id == session);
+        ++calls.aborts;
+        if (!exists("remote/session")) {
+            // 模拟服务端返回 404。生产适配器将已不存在的会话视为清理成功。
+            ++calls.alreadyGone;
+            return;
+        }
+        checkSession(id);
+        for (uint32_t n = 1; n <= 3; ++n)
+            if (exists(partPath(n))) CHECK(unlink(partPath(n).c_str()) == 0);
+        CHECK(unlink("remote/session") == 0);
+    }
+
+    ft::Receipt head() override {
+        ++calls.heads;
+        if (calls.verifying) {
+            const std::vector<uint32_t> all{1, 2, 3};
+            CHECK((calls.heads == 1 && calls.read.empty()) || (calls.heads == 2 && calls.read == all));
+            if (!exists(object)) throw ft::mp::Failure{FT_NOT_FOUND};
+            const auto bytes = load(object).size();
+            if (calls.heads == 2 && calls.changeLastHead) return {bytes, "\"newer\""};
+            if (calls.heads == 2 && calls.changeLastSize) return {bytes + 1, verifiedTag};
+            if (calls.heads == 2 && calls.changeSourceAtLastHead) {
+                // 所有区间已比对完，模拟其他写入者在成功记录落库前截短原文件。
+                CHECK(truncate("source", total - 1) == 0);
+            }
+            return {bytes, verifiedTag};
+        }
+        const auto data = load(object);
+        return {data.size(), etag(data)};
+    }
+
+    string read(const ft::PartPlan& plan, uint32_t n, const string& expected) override {
+        const auto data = load(object);
+        CHECK(!expected.empty());
+        if (calls.verifying) {
+            // 必须先读取版本，再在每个区间请求中携带第一次 HEAD 的 If-Match。
+            CHECK(calls.heads == 1 && expected == verifiedTag);
+        } else if (expected != etag(data)) throw ft::mp::Failure{FT_CHANGED};
+        CHECK(plan.size() == total && (plan.count() == 3 || plan.count() == 52));
+        const auto part = plan.at(n);
+        const uint64_t interval = plan.count() == 52 ? 256 * 1024 : unit;
+        CHECK(part.offset == (n - 1) * interval && part.length == std::min(interval, total - part.offset));
+        std::lock_guard<std::mutex> guard(calls.lock);
+        calls.read.push_back(n);
+        if (calls.changeDuringRead && n == 2) throw ft::mp::Failure{FT_CHANGED};
+        // 模拟目标名在最后一段返回时被别的任务占用，覆盖发布前检查的竞态窗口。
+        if (n == 3 && !calls.competingFile.empty()) save(calls.competingFile, "competing");
+        return data.substr(part.offset, part.length);
+    }
+
+    // 默认无 HTTP 采样。回调用例可注入传输端口报告的峰值。
+    uint32_t peak() const override { return calls.sampledPeak; }
+};
+} // namespace
+
+namespace ft {
+ObjectReply requestObject(const ft_s3_target&, bool, const string&, const string&, const string&) {
+    // 禁止通过整文件接口绕过分片预算。
+    throw mp::Failure{FT_INTERNAL};
+}
+
+namespace mp {
+std::unique_ptr<Transport> connect(const ft_s3_target&, const string& encoded) {
+    ++calls.connections;
+    CHECK(encoded == path);
+    return std::make_unique<Remote>();
+}
+
+string digest(const string& bytes) {
+    // 只用来区分测试数据。固定返回 64 个小写十六进制字符。
+    uint64_t value = 14695981039346656037ULL;
+    for (unsigned char byte : bytes) value = (value ^ byte) * 1099511628211ULL;
+    string token(64, '0');
+    for (size_t i = 0; i < token.size(); ++i)
+        token[i] = "0123456789abcdef"[(value >> (4 * (i % 16))) & 15];
+    return token;
+}
+
+string sourceIdentity(int fd) {
+    struct stat info{};
+    CHECK(fstat(fd, &info) == 0 && info.st_size == static_cast<off_t>(total));
+    string data(total, '\0');
+    for (size_t pos = 0; pos < total;) {
+        const auto got = pread(fd, data.data() + pos, total - pos, pos);
+        CHECK(got > 0);
+        pos += static_cast<size_t>(got);
+    }
+    return digest(data);
+}
+} // namespace mp
+} // namespace ft
+
+namespace {
+void invalid(ft_s3_target target, int fd, const ft_transfer_options& options, ft_transfer_progress& out) {
+    EXPECT(ft_s3_cleanup_cancelled(nullptr, &options), FT_INVALID);
+    EXPECT(ft_s3_cleanup_cancelled(&target, nullptr), FT_INVALID);
+    EXPECT(ft_s3_upload_fd(nullptr, fd, &options, &out), FT_INVALID);
+    EXPECT(ft_s3_upload_fd(&target, fd, nullptr, &out), FT_INVALID);
+    EXPECT(ft_s3_verify_upload_fd(nullptr, fd, &options, &out), FT_INVALID);
+    EXPECT(ft_s3_verify_upload_fd(&target, fd, nullptr, &out), FT_INVALID);
+    EXPECT(ft_s3_verify_upload_fd(&target, fd, &options, nullptr), FT_INVALID);
+    EXPECT(ft_s3_verify_upload_fd(&target, -1, &options, &out), FT_FILE_ERROR);
+    EXPECT(ft_s3_download_file(&target, destination, &options, nullptr), FT_INVALID);
+    EXPECT(ft_s3_download_file(&target, nullptr, &options, &out), FT_INVALID);
+    auto badOut = out;
+    badOut.struct_size--;
+    EXPECT(ft_s3_upload_fd(&target, fd, &options, &badOut), FT_INVALID);
+    EXPECT(ft_s3_verify_upload_fd(&target, fd, &options, &badOut), FT_INVALID);
+    badOut = out;
+    badOut.abi_version++;
+    EXPECT(ft_s3_download_file(&target, destination, &options, &badOut), FT_INVALID);
+    EXPECT(ft_s3_verify_upload_fd(&target, fd, &options, &badOut), FT_INVALID);
+    auto badTarget = target;
+    badTarget.struct_size--;
+    EXPECT(ft_s3_upload_fd(&badTarget, fd, &options, &out), FT_INVALID);
+    EXPECT(ft_s3_verify_upload_fd(&badTarget, fd, &options, &out), FT_INVALID);
+    badTarget = target;
+    badTarget.object_key = "docs/../unwanted";
+    EXPECT(ft_s3_download_file(&badTarget, destination, &options, &out), FT_INVALID);
+    auto reject = [&](const ft_transfer_options& bad) {
+        EXPECT(ft_s3_upload_fd(&target, fd, &bad, &out), FT_INVALID);
+        EXPECT(ft_s3_verify_upload_fd(&target, fd, &bad, &out), FT_INVALID);
+        EXPECT(ft_s3_download_file(&target, destination, &bad, &out), FT_INVALID);
+        EXPECT(ft_s3_cleanup_cancelled(&target, &bad), FT_INVALID);
+    };
+    auto opt = options;
+    opt.struct_size--;
+    reject(opt);
+    opt = options;
+    opt.abi_version++;
+    reject(opt);
+    opt = options;
+    opt.part_bytes = unit - 1;
+    EXPECT(ft_s3_upload_fd(&target, fd, &opt, &out), FT_INVALID);
+    EXPECT(ft_s3_verify_upload_fd(&target, fd, &opt, &out), FT_INVALID);
+    opt.part_bytes = 256 * 1024 - 1;
+    reject(opt);
+    opt.part_bytes = 8 * MiB + 1;
+    reject(opt);
+    opt = options;
+    opt.concurrency = 0;
+    reject(opt);
+    opt.concurrency = 3;
+    reject(opt);
+    opt = options;
+    opt.max_parts = 10001;
+    reject(opt);
+    opt = options;
+    opt.task_id = "";
+    reject(opt);
+    const string longTask(256, 'a');
+    opt.task_id = longTask.c_str();
+    reject(opt);
+    opt = options;
+    opt.directory = "relative";
+    reject(opt);
+    opt = options;
+    opt.scope = nullptr;
+    reject(opt);
+    for (const char* name : {"", ".", "..", "a/b", "../a", ".ft-private", "a\nb"})
+        EXPECT(ft_s3_download_file(&target, name, &options, &out), FT_INVALID);
+    target.expiration_unix_seconds = std::time(nullptr) - 1;
+    EXPECT(ft_s3_upload_fd(&target, fd, &options, &out), FT_EXPIRED);
+    EXPECT(ft_s3_verify_upload_fd(&target, fd, &options, &out), FT_EXPIRED);
+    EXPECT(ft_s3_download_file(&target, destination, &options, &out), FT_EXPIRED);
+    EXPECT(ft_s3_cleanup_cancelled(&target, &options), FT_EXPIRED);
+    CHECK(!calls.connections);
+}
+
+void progress(const ft_transfer_progress& p, uint32_t sent, uint32_t reused, uint64_t bytes,
+              const char* expectedFile = object) {
+    CHECK(p.total_bytes == total && p.confirmed_bytes == bytes);
+    CHECK(p.transferred_parts == sent && p.reused_parts == reused);
+    CHECK(p.completed == (bytes == total));
+    if (p.completed) CHECK(p.etag == (calls.verifying ? string(verifiedTag) : etag(load(expectedFile))));
+    else CHECK(!p.etag[0]);
+}
+
+void checkState(const ft_transfer_options& options, uint32_t phase, uint64_t bytes,
+                uint32_t intent = UINT32_MAX, bool cleaned = false) {
+    ft_store* db = nullptr;
+    EXPECT(ft_store_open(options.directory, options.scope, &db), FT_OK);
+    ft_task_view view{};
+    view.struct_size = sizeof(view);
+    view.abi_version = FT_ABI_VERSION;
+    EXPECT(ft_store_get(db, options.task_id, &view), FT_OK);
+    CHECK(view.phase == phase && view.confirmed_bytes == bytes);
+    if (intent != UINT32_MAX) CHECK(view.intent == intent);
+    if (cleaned) CHECK(!*view.upload_id && !*view.temporary_id);
+    CHECK(view.pending_ack == (phase == FT_SUCCEEDED));
+    if (phase == FT_SUCCEEDED && view.direction == FT_DOWNLOAD) CHECK(!std::strcmp(view.result_id, destination));
+    if (phase == FT_SUCCEEDED && calls.verifying) CHECK(!std::strcmp(view.result_id, verifiedTag));
+    const char* const* tasks = nullptr;
+    uint32_t count = 0;
+    EXPECT(ft_store_pending(db, &tasks, &count), FT_OK);
+    CHECK(count == (phase == FT_SUCCEEDED));
+    if (count) CHECK(tasks && !std::strcmp(tasks[0], options.task_id));
+    // 已取消且尚未清理的任务仍需要宿主处理。清理只移出列表，保留取消记录和原有进度。
+    EXPECT(ft_store_unfinished(db, &tasks, &count), FT_OK);
+    CHECK(count == (phase != FT_SUCCEEDED && !cleaned));
+    if (count) CHECK(tasks && !std::strcmp(tasks[0], options.task_id));
+    else CHECK(tasks == nullptr);
+    ft_store_close(db);
+}
+
+struct ProgressWatch {
+    ft_store* reader;
+    const char* task;
+    uint32_t direction, reused;
+    bool pause;
+    std::thread::id caller = std::this_thread::get_id();
+    uint32_t count = 0;
+    ft_transfer_progress last{};
+};
+
+// 通过独立连接查看当前事务的可见性。只复制回调快照，不在返回后持有其借用指针。
+void observe(const ft_transfer_progress* p, void* context) noexcept {
+    CHECK(p && context);
+    auto& watch = *static_cast<ProgressWatch*>(context);
+    CHECK(std::this_thread::get_id() == watch.caller);
+    CHECK(p->struct_size == sizeof(*p) && p->abi_version == FT_ABI_VERSION);
+    CHECK(watch.count <= 4 - watch.reused);
+    const auto sent = std::min(watch.count, 3u - watch.reused);
+    const auto confirmed = std::min((sent + watch.reused) * unit, total);
+    CHECK(p->total_bytes == total && p->confirmed_bytes == confirmed);
+    CHECK(p->reused_parts == watch.reused && p->transferred_parts == sent);
+    // 所有字节已确认与任务完成是两次通知，中间还可能发生合并或发布失败。
+    CHECK(p->completed == (watch.count == 4 - watch.reused));
+    CHECK(p->peak_in_flight == 0 || p->peak_in_flight == calls.sampledPeak);
+    CHECK(p->completed ? p->etag[0] != '\0' : p->etag[0] == '\0');
+    if (!watch.count) {
+        std::lock_guard<std::mutex> guard(calls.lock);
+        CHECK(calls.sent.empty() && calls.read.empty());
+    }
+
+    ft_task_view view{};
+    view.struct_size = sizeof(view);
+    view.abi_version = FT_ABI_VERSION;
+    EXPECT(ft_store_get(watch.reader, watch.task, &view), FT_OK);
+    CHECK(view.direction == watch.direction && view.intent == FT_RUN);
+    CHECK(view.size_bytes == p->total_bytes && view.confirmed_bytes == p->confirmed_bytes);
+    CHECK(view.phase == (p->completed ? FT_SUCCEEDED : FT_ACTIVE) && view.pending_ack == p->completed);
+    if (p->completed)
+        CHECK(!std::strcmp(p->etag, watch.direction == FT_UPLOAD ? view.result_id : view.object_version));
+    uint64_t sum = 0;
+    uint32_t receipts = 0;
+    for (uint32_t n = 1; n <= 3; ++n) {
+        uint64_t length = 0;
+        const char* tag = nullptr;
+        const auto rc = ft_store_get_part(watch.reader, watch.task, n, &length, &tag);
+        if (rc == FT_NOT_FOUND) continue;
+        CHECK(rc == FT_OK && tag && *tag && length == (n == 3 ? total - 2 * unit : unit));
+        ++receipts;
+        sum += length;
+    }
+    CHECK(receipts == sent + watch.reused && sum == p->confirmed_bytes);
+    watch.last = *p;
+    ++watch.count;
+    if (watch.pause && sent == 1)
+        EXPECT(ft_store_change(watch.reader, watch.task, view.epoch, FT_PAUSE), FT_OK);
+}
+
+void observedTransfer(const string& action, ft_s3_target target, int fd, ft_transfer_options opt,
+                      ft_transfer_progress& out) {
+    const bool upload = action.rfind("observe-upload-", 0) == 0;
+    CHECK(upload || action.rfind("observe-download-", 0) == 0);
+    const auto mode = action.substr(action.rfind('-') + 1);
+    const bool pause = mode == "pause", resume = mode == "resume", fail = mode == "fail";
+    const bool budget = mode == "budget", silent = mode == "null";
+    CHECK(pause || resume || fail || budget || silent || mode == "full");
+    ft_store* db = nullptr;
+    EXPECT(ft_store_open(opt.directory, opt.scope, &db), FT_OK);
+    ProgressWatch watch{db, opt.task_id, upload ? FT_UPLOAD : FT_DOWNLOAD, resume ? 1u : 0u, pause};
+    const ft_progress_callback callback = silent ? nullptr : observe;
+    void* context = silent ? nullptr : &watch;
+    auto invoke = [&] {
+        return upload ? ft_s3_upload_fd_observed(&target, fd, &opt, callback, context, &out)
+                      : ft_s3_download_file_observed(&target, destination, &opt, callback, context, &out);
+    };
+    // 暂停操作使用单并发，下一进程必须先显式恢复意图，不能在暂停时开始报告或发请求。
+    if (resume) {
+        EXPECT(invoke(), FT_CONFLICT);
+        CHECK(!watch.count && !calls.heads && !calls.lists && calls.read.empty() && calls.sent.empty());
+        ft_task_view view{};
+        view.struct_size = sizeof(view);
+        view.abi_version = FT_ABI_VERSION;
+        EXPECT(ft_store_get(db, opt.task_id, &view), FT_OK);
+        CHECK(view.intent == FT_PAUSE && view.confirmed_bytes == unit);
+        EXPECT(ft_store_change(db, opt.task_id, view.epoch, FT_RUN), FT_OK);
+        target.session_token = "renewed-token";
+    }
+    if (budget) opt.max_parts = 1;
+    if (mode == "full" || resume) opt.concurrency = calls.sampledPeak = 2;
+    if (fail && upload) calls.loseReply = true;
+    if (fail && !upload) calls.competingFile = string(opt.directory) + "/" + destination;
+    const auto expected = pause ? FT_CONFLICT : fail ? (upload ? FT_UNCERTAIN : FT_CONFLICT) : FT_OK;
+    EXPECT(invoke(), expected);
+    const bool completed = !pause && !budget && !fail;
+    const uint32_t sent = pause || budget ? 1 : 3 - watch.reused;
+    const uint64_t bytes = pause || budget ? unit : total;
+    CHECK(watch.count == (silent ? 0 : 1 + sent + completed));
+    CHECK((upload ? calls.sent : calls.read).size() == sent);
+    if (!silent) CHECK(watch.last.completed == completed && watch.last.confirmed_bytes == bytes);
+    if (expected == FT_OK) {
+        progress(out, sent, watch.reused, bytes);
+        CHECK(out.peak_in_flight == calls.sampledPeak);
+        if (!silent) {
+            CHECK(out.peak_in_flight == watch.last.peak_in_flight);
+            CHECK(!std::strcmp(out.etag, watch.last.etag));
+        }
+    }
+    ft_store_close(db);
+    const auto phase = completed ? FT_SUCCEEDED : fail && upload ? FT_FINALIZING : FT_ACTIVE;
+    checkState(opt, phase, bytes, pause ? FT_PAUSE : FT_RUN);
+}
+
+void verifyUpload(const string& action, ft_s3_target target, int fd, ft_transfer_options opt,
+                  ft_transfer_progress& out) {
+    // 即使凭据已轮换，片数预算为 1，也必须串行核对三段完整内容才能提交成功。
+    calls.verifying = true;
+    target.session_token = "verification-token";
+    opt.concurrency = 2;
+    opt.max_parts = 1;
+    const std::vector<uint32_t> all{1, 2, 3}, firstTwo{1, 2};
+    auto invoke = [&] { return ft_s3_verify_upload_fd(&target, fd, &opt, &out); };
+    if (action == "verify-active" || action == "verify-download" || action == "verify-completed") {
+        EXPECT(invoke(), FT_CONFLICT);
+        CHECK(!calls.heads && calls.read.empty());
+        const auto phase = action == "verify-active" ? FT_ACTIVE :
+                           action == "verify-completed" ? FT_SUCCEEDED : FT_FINALIZING;
+        checkState(opt, phase, total, FT_RUN);
+    } else if (action == "verify-target" || action == "verify-source" || action == "verify-plan") {
+        if (action == "verify-target") target.region = "us-west-2";
+        if (action == "verify-plan") opt.part_bytes += MiB;
+        EXPECT(invoke(), action == "verify-plan" ? FT_CONFLICT : FT_CHANGED);
+        CHECK(!calls.heads && calls.read.empty());
+        checkState(opt, FT_FINALIZING, total, FT_RUN);
+    } else if (action == "verify-size" || action == "verify-missing") {
+        EXPECT(invoke(), action == "verify-missing" ? FT_NOT_FOUND : FT_CHANGED);
+        CHECK(calls.heads == 1 && calls.read.empty());
+        checkState(opt, FT_FINALIZING, total, FT_RUN);
+    } else if (action == "verify-content" || action == "verify-range-version") {
+        calls.changeDuringRead = action == "verify-range-version";
+        EXPECT(invoke(), FT_CHANGED);
+        CHECK(calls.heads == 1 && calls.read == (calls.changeDuringRead ? firstTwo : all));
+        checkState(opt, FT_FINALIZING, total, FT_RUN);
+    } else {
+        calls.changeLastHead = action == "verify-last-version";
+        calls.changeLastSize = action == "verify-last-size";
+        calls.changeSourceAtLastHead = action == "verify-last-source";
+        if (action == "verify-success") {
+            EXPECT(invoke(), FT_OK);
+            progress(out, 0, 3, total);
+            checkState(opt, FT_SUCCEEDED, total, FT_RUN);
+        } else {
+            CHECK(calls.changeLastHead || calls.changeLastSize || calls.changeSourceAtLastHead);
+            EXPECT(invoke(), FT_CHANGED);
+            checkState(opt, FT_FINALIZING, total, FT_RUN);
+        }
+        CHECK(calls.heads == 2 && calls.read == all);
+    }
+    CHECK(!calls.creates && !calls.lists && !calls.completes && !calls.aborts && calls.sent.empty());
+}
+
+// 用真实任务库提交中间状态，然后退出。下一进程只能依据磁盘记录恢复。
+void prepareInterrupted(const ft_transfer_options& opt, const string& action) {
+    ft_store* db = nullptr;
+    EXPECT(ft_store_open(opt.directory, opt.scope, &db), FT_OK);
+    ft_task_view view{};
+    view.struct_size = sizeof(view);
+    view.abi_version = FT_ABI_VERSION;
+    EXPECT(ft_store_get(db, opt.task_id, &view), FT_OK);
+    CHECK(view.direction == (action == "upload-cancel" ? FT_UPLOAD : FT_DOWNLOAD));
+    CHECK(view.phase == FT_ACTIVE && view.confirmed_bytes == unit);
+    if (action == "download-publishing") {
+        // Python 已经补齐并同步临时文件的后两段，先复制借用的版本及文件标识。
+        const string version = view.object_version, temporary = view.temporary_id;
+        for (uint32_t n : {2u, 3u}) {
+            EXPECT(ft_store_commit_range(db, opt.task_id, view.epoch, version.c_str(), temporary.c_str(),
+                                         n, n == 2 ? unit : total - 2 * unit), FT_OK);
+        }
+        EXPECT(ft_store_publishing(db, opt.task_id, view.epoch, version.c_str(), temporary.c_str()), FT_OK);
+    } else {
+        EXPECT(ft_store_change(db, opt.task_id, view.epoch,
+                               action == "download-pause" ? FT_PAUSE : FT_CANCEL), FT_OK);
+    }
+    ft_store_close(db);
+    if (action == "download-publishing") checkState(opt, FT_FINALIZING, total);
+    else checkState(opt, FT_ACTIVE, unit, action == "download-pause" ? FT_PAUSE : FT_CANCEL);
+    CHECK(!calls.connections);
+}
+
+// 清理无需源文件描述符，且只有已取消的上传允许访问远端。
+void cleanup(const string& action, ft_s3_target target, ft_transfer_options opt) {
+    auto invoke = [&] { return ft_s3_cleanup_cancelled(&target, &opt); };
+    if (action == "cleanup-wrong-target") {
+        target.endpoint = "https://other.example.test";
+        EXPECT(invoke(), FT_CHANGED);
+    } else if (action == "cleanup-wrong-plan") {
+        opt.part_bytes += MiB;
+        EXPECT(invoke(), FT_CONFLICT);
+    } else if (action == "cleanup-replaced") {
+        EXPECT(invoke(), FT_CHANGED);
+        checkState(opt, FT_ACTIVE, unit, FT_CANCEL);
+    } else if (action == "cleanup-refused") {
+        EXPECT(invoke(), FT_CONFLICT);
+    } else if (action == "cleanup-missing") {
+        EXPECT(invoke(), FT_NOT_FOUND);
+    } else {
+        calls.expectAbort = action == "cleanup-upload" || action == "cleanup-upload-gone";
+        CHECK(calls.expectAbort || action == "cleanup-upload-again" || action == "cleanup-download");
+        target.session_token = "renewed-token";
+        EXPECT(invoke(), FT_OK);
+        CHECK(calls.aborts == int(calls.expectAbort));
+        CHECK(calls.alreadyGone == int(action == "cleanup-upload-gone"));
+        checkState(opt, FT_ACTIVE, unit, FT_CANCEL, true);
+    }
+    CHECK(!calls.creates && !calls.lists && !calls.completes && !calls.heads);
+    CHECK(calls.sent.empty() && calls.read.empty());
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    CHECK(argc == 3);
+    const string action = argv[1];
+    ft_s3_target target{sizeof(target), FT_ABI_VERSION, "https://objects.example.test", "us-east-1",
+                        "fixture-bucket", "docs/data +%", "test-id", "test-secret", "test-token",
+                        std::time(nullptr) + 3600, "/system/etc/security/certificates"};
+    ft_transfer_options opt{sizeof(opt), FT_ABI_VERSION, argv[2], "account", "task-A", unit, 1, 0};
+    if (action.rfind("cleanup-", 0) == 0) {
+        cleanup(action, target, opt);
+        return 0;
+    }
+    ft_transfer_progress out{};
+    out.struct_size = sizeof(out);
+    out.abi_version = FT_ABI_VERSION;
+    const int fd = open("source", O_RDONLY);
+    CHECK(fd >= 0 && lseek(fd, 123, SEEK_SET) == 123);
+    auto upload = [&] { return ft_s3_upload_fd(&target, fd, &opt, &out); };
+    auto download = [&] { return ft_s3_download_file(&target, destination, &opt, &out); };
+    const std::vector<uint32_t> first{1}, firstTwo{1, 2}, lastTwo{2, 3}, outer{1, 3};
+    if (action == "invalid") {
+        invalid(target, fd, opt, out);
+    } else if (action == "short-range" || action == "short-resume") {
+        opt.part_bytes = 256 * 1024;
+        if (action == "short-range") {
+            opt.max_parts = 1;
+            EXPECT(download(), FT_OK);
+            progress(out, 1, 0, opt.part_bytes);
+            checkState(opt, FT_ACTIVE, opt.part_bytes);
+        } else {
+            opt.concurrency = 2;
+            EXPECT(download(), FT_OK);
+            progress(out, 51, 1, total);
+            std::sort(calls.read.begin(), calls.read.end());
+            CHECK(calls.read.size() == 51 && calls.read.front() == 2 && calls.read.back() == 52);
+            checkState(opt, FT_SUCCEEDED, total);
+        }
+    } else if (action.rfind("observe-", 0) == 0) {
+        observedTransfer(action, target, fd, opt, out);
+    } else if (action.rfind("verify-", 0) == 0) {
+        verifyUpload(action, target, fd, opt, out);
+    } else if (action == "upload-busy") {
+        EXPECT(upload(), FT_BUSY);
+        EXPECT(ft_s3_verify_upload_fd(&target, fd, &opt, &out), FT_BUSY);
+        EXPECT(ft_s3_cleanup_cancelled(&target, &opt), FT_BUSY);
+        CHECK(!calls.creates && !calls.lists && !calls.completes && calls.sent.empty());
+    } else if (action == "upload-stopped") {
+        EXPECT(upload(), FT_CONFLICT);
+        CHECK(!calls.creates && !calls.lists && !calls.completes && calls.sent.empty());
+        checkState(opt, FT_ACTIVE, unit, FT_CANCEL, true);
+    } else if (action == "upload-first" || action == "upload-two" || action == "upload-hold") {
+        calls.holdUpload = action == "upload-hold";
+        opt.max_parts = action == "upload-two" ? 2 : 1;
+        EXPECT(upload(), FT_OK);
+        progress(out, opt.max_parts, 0, opt.max_parts * unit);
+        CHECK(calls.creates == 1 && calls.sent == (opt.max_parts == 1 ? first : firstTwo));
+        CHECK(!calls.completes);
+        checkState(opt, FT_ACTIVE, opt.max_parts * unit);
+    } else if (action == "upload-resume" || action == "upload-missing" || action == "upload-altered") {
+        target.access_key_id = "renewed-id";
+        target.secret_access_key = "renewed-secret";
+        target.session_token = "renewed-token";
+        opt.concurrency = 2;
+        EXPECT(upload(), FT_OK);
+        progress(out, 2, 1, total);
+        std::sort(calls.sent.begin(), calls.sent.end());
+        CHECK(calls.sent == (action == "upload-missing" ? outer : lastTwo));
+        CHECK(!calls.creates && calls.lists && calls.completes == 1);
+        checkState(opt, FT_SUCCEEDED, total);
+    } else if (action == "source-changed" || action == "target-changed" || action == "plan-changed") {
+        if (action == "target-changed") target.region = "us-west-2";
+        if (action == "plan-changed") opt.part_bytes = 6 * MiB;
+        EXPECT(upload(), action == "plan-changed" ? FT_CONFLICT : FT_CHANGED);
+        CHECK(!calls.creates && !calls.completes && calls.sent.empty());
+        checkState(opt, FT_ACTIVE, unit);
+    } else if (action == "lose-complete" || action == "uncertain") {
+        calls.loseReply = action == "lose-complete";
+        EXPECT(upload(), FT_UNCERTAIN);
+        CHECK(calls.completes == (calls.loseReply ? 1 : 0));
+        if (!calls.loseReply)
+            CHECK(!calls.creates && !calls.lists && !calls.heads && calls.sent.empty() && calls.read.empty());
+        checkState(opt, FT_FINALIZING, total);
+    } else if (action == "expire-before-complete") {
+        calls.expireBeforeComplete = true;
+        EXPECT(upload(), FT_EXPIRED);
+        const std::vector<uint32_t> all{1, 2, 3};
+        CHECK(calls.sent == all && calls.creates == 1 && calls.expirations == 1 && !calls.completes);
+        checkSession(session);
+        checkState(opt, FT_ACTIVE, total);
+    } else if (action == "renew-complete") {
+        target.access_key_id = "renewed-id";
+        target.secret_access_key = "renewed-secret";
+        target.session_token = "renewed-token";
+        EXPECT(upload(), FT_OK);
+        progress(out, 0, 3, total);
+        CHECK(!calls.creates && calls.sent.empty() && calls.lists && calls.completes == 1);
+        checkState(opt, FT_SUCCEEDED, total);
+    } else if (action == "download-publishing" || action == "download-pause" ||
+               action == "download-cancel" || action == "upload-cancel") {
+        prepareInterrupted(opt, action);
+    } else if (action == "download-stopped" || action == "download-cleaned") {
+        EXPECT(download(), FT_CONFLICT);
+        CHECK(!calls.heads && calls.read.empty());
+        if (action == "download-cleaned") checkState(opt, FT_ACTIVE, unit, FT_CANCEL, true);
+        else checkState(opt, FT_ACTIVE, unit);
+    } else if (action == "download-publish-local") {
+        EXPECT(download(), FT_OK);
+        CHECK(!calls.heads && calls.read.empty());
+        progress(out, 0, 3, total, "source");
+        checkState(opt, FT_SUCCEEDED, total);
+    } else if (action == "download-different-name") {
+        EXPECT(ft_s3_download_file(&target, "other.bin", &opt, &out), FT_CHANGED);
+        CHECK(!calls.heads && calls.read.empty());
+        checkState(opt, FT_FINALIZING, total);
+    } else if (action == "download-replaced") {
+        EXPECT(download(), FT_CHANGED);
+        CHECK(!calls.heads && calls.read.empty());
+        checkState(opt, FT_FINALIZING, total);
+    } else if (action == "download-first") {
+        opt.max_parts = 1;
+        EXPECT(download(), FT_OK);
+        progress(out, 1, 0, unit);
+        CHECK(calls.heads && calls.read == first);
+        checkState(opt, FT_ACTIVE, unit);
+    } else if (action == "download-resume") {
+        opt.concurrency = 2;
+        EXPECT(download(), FT_OK);
+        progress(out, 2, 1, total);
+        std::sort(calls.read.begin(), calls.read.end());
+        CHECK(calls.heads && calls.read == lastTwo);
+        checkState(opt, FT_SUCCEEDED, total);
+    } else if (action == "download-occupied") {
+        EXPECT(download(), FT_CONFLICT);
+    } else if (action == "download-lost") {
+        EXPECT(download(), FT_OK);
+        progress(out, 3, 0, total);
+        const std::vector<uint32_t> all{1, 2, 3};
+        CHECK(calls.read == all);
+        checkState(opt, FT_SUCCEEDED, total);
+    } else if (action == "download-race") {
+        calls.competingFile = string(opt.directory) + "/" + destination;
+        EXPECT(download(), FT_CONFLICT);
+        CHECK(calls.read == lastTwo);
+    } else if (action == "download-changed") {
+        EXPECT(download(), FT_CHANGED);
+        CHECK(calls.read.empty());
+        checkState(opt, FT_ACTIVE, unit);
+    } else CHECK(false);
+    CHECK(lseek(fd, 0, SEEK_CUR) == 123 && close(fd) == 0);
+    return 0;
+}
