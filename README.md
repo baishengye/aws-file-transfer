@@ -86,3 +86,9 @@ bash scripts/build-harmony-har.sh
 S3 运行器构建独立的 `-probe` 诊断 HAR 并验签 HAP。安装前逐字节核对两个包内的 `libftcore.so` 和 `libfts3.so`。每步检查证据，失败后停止后续传输并尝试清理。报告位于 `.work/harmony-tests/`。专项结果不计入完整审核。
 
 自动测试经 USB 连接本机临时 RustFS，只传合成数据，不访问手动选择的文件。脚本会启动或重启诊断应用，依据脱敏日志判定结果，无需抓取界面。所有原生 SDK 完成并接入 RN 后再推进 P1 验收与 P2 发布准备。Mac 只承担交叉编译、离线测试和临时服务。
+
+## 许可证
+
+本项目的原创代码采用 [Apache License 2.0](LICENSE)（`Apache-2.0`）。第三方组件及其修改部分保留各自的许可和版权声明。
+
+分发原生 SDK 时，在准备好依赖源码后运行 `python3 -B scripts/collect-notices.py`，将生成的 `.work/LICENSE` 和 `.work/THIRD-PARTY-NOTICES.txt` 与 SDK 一起提供。iOS 工程随仓附带的依赖声明见 [THIRD-PARTY-NOTICES.txt](platforms/ios/Vendor/THIRD-PARTY-NOTICES.txt)。

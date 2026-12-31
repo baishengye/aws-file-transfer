@@ -1,5 +1,6 @@
 {
   "name": "libfts3.so",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "types": "./Index.d.ts"
 }

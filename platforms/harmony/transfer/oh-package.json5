@@ -1,6 +1,7 @@
 {
   "name": "aws-s3-file-transfer",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "main": "Index.ets",
   "dependencies": {
     "libftcore.so": "file:./src/main/cpp/types/libftcore",

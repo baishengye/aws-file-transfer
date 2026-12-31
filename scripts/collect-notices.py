@@ -29,6 +29,8 @@ def collect():
     sqlite = (WORK / "sqlite/sqlite-amalgamation-3500400/sqlite3.c").read_text()[:4096]
     begin = sqlite.index("** The author disclaims")
     texts.extend(["===== SQLite 3.50.4 =====", sqlite[begin:sqlite.index("********", begin)]])
+    # 项目许可与上游组件声明分开交付，保留各自的原文。
+    (WORK / "LICENSE").write_bytes((ROOT / "LICENSE").read_bytes())
     (WORK / "THIRD-PARTY-NOTICES.txt").write_text("\n\n".join(texts) + "\n")
 
 
