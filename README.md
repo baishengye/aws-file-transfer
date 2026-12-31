@@ -4,6 +4,7 @@
 
 - [Android Studio SDK 工程](platforms/android/README.md) · [Android 诊断应用](examples/android-probe/README.md)
 - [iOS 原生 SDK](platforms/ios/README.md) · [Xcode 模拟器诊断应用](examples/ios-probe/README.md)
+- [0.5.0 预签名 PUT 直传与取消](docs/presigned-upload.md)
 - [0.4.0 预签名 GET 下载、续签和恢复条件](docs/presigned-download.md)
 - [原生多文件调度、任务控制与重启恢复](docs/native-queue.md)
 - [本轮三端开发验证记录](docs/mobile-results.md)
@@ -22,7 +23,7 @@
 
 ## 存储端点
 
-只拿到服务端签发的 GET 链接时，使用[预签名下载](docs/presigned-download.md)，完整 URL 直接交给 SDK。
+只拿到服务端签发的 PUT 链接时，使用[单次直传](docs/presigned-upload.md)，无需 STS 或分片授权。只拿到服务端签发的 GET 链接时，使用[预签名下载](docs/presigned-download.md)，完整 URL 直接交给 SDK。
 
 使用 S3 临时凭证时，从 0.3.1 起，三端正式 SDK 的分片和整文件接口均按 `endpoint` 显式指定的协议连接，例如 `https://storage.example.com` 或 `http://192.168.1.10:9000`。桶和对象键另传，端点不带路径或末尾斜杠。无需启用诊断构建。
 
@@ -59,7 +60,7 @@ C 接口以 `include/` 的中文 Doxygen 注释为准。ArkTS 方法与字段使
 
 [逐文件状态](docs/native-queue.md#单个文件的状态与进度)由单独的回调提供。任务等待名额时收到 `queued`，已获准时收到 `running`。立即执行的文件跳过 `queued`。
 
-传输线程约每 200 毫秒采样一次，有新数据就回调。分片请求等待期间若字节数不变，约每秒补报原值。起点、分片确认、完成会立即通知。调度、休眠和宿主回调耗时会影响实际间隔。单次整文件接口仍只通知开始与成功。
+传输线程约每 200 毫秒采样一次，有新数据就回调。分片请求等待期间若字节数不变，约每秒补报原值。起点、分片确认、完成会立即通知。调度、休眠和宿主回调耗时会影响实际间隔。预签名 PUT 也提供在途进度。小对象接口 `put` 和 `getObject` 仍只通知开始与成功。
 
 在本机执行 `python3 -B scripts/test-ios.py --live` 可用模拟器和限速回环服务检查上传、下载的首片内部进度与重启恢复。
 

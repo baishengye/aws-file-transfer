@@ -26,6 +26,14 @@ export interface PresignedTarget {
   readonly resourceId: string;
 }
 
+/** 一次 PUT 上传授权。仅在内存中使用，禁止写入日志或任务库。 */
+export interface UrlUploadTarget {
+  /** 原始预签名 PUT 地址。保留百分号编码和全部查询参数。 */
+  readonly url: string;
+  /** 可选的签名请求头，依次填写名称和值，最多 32 对。例如 ['Content-Type', 'application/pdf']。 */
+  readonly headers?: string[];
+}
+
 /** 整文件请求只有一次远端确认。开始时总长度未知，成功后才报告完整字节数。 */
 export interface SmallObjectProgress {
   /** 开始时为 null，成功后为十进制的对象字节数。 */
@@ -64,13 +72,13 @@ export interface TransferOptions {
   readonly ticket?: number;
 }
 
-/** 分片传输进度。字节数以十进制字符串保留 64 位整数精度。 */
+/** 分片传输及预签名 PUT 进度。字节数以十进制字符串保留 64 位整数精度。 */
 export interface TransferProgress {
   /** 任务的总字节数。 */
   readonly totalBytes: string;
   /** 当前已确认字节与在途字节总和。用于界面展示，重试时可能回退，不能用作断点。 */
   readonly transferredBytes: string;
-  /** 已写入任务库的分片回执对应的字节数之和。 */
+  /** 已写入任务库的分片回执对应的字节数之和。单次 PUT 只在成功时确认全部字节。 */
   readonly confirmedBytes: string;
   /** 本次调用实际传输的片数。 */
   readonly transferredParts: number;
@@ -156,6 +164,10 @@ export const download: (target: S3Target, destination: string, options: Transfer
  */
 export const cleanup: (target: S3Target, options: TransferOptions, caDirectory: string | (() => string)) => Promise<void>;
 
+/** 使用原始 PUT 授权直接流式发送文件，单次请求不建断点。 */
+export const uploadByUrl: (target: UrlUploadTarget, fd: number, options: TransferOptions,
+  caDirectory: string | (() => string), onProgress?: (progress: TransferProgress) => void,
+  onAdmission?: (queued: boolean) => void) => Promise<TransferProgress>;
 /** 使用原始 GET 授权下载，不将签名或临时令牌加入调度参数。 */
 export const downloadByUrl: (target: PresignedTarget, destination: string, options: TransferOptions,
   caDirectory: string | (() => string), onProgress?: (progress: TransferProgress) => void,
@@ -180,5 +192,7 @@ export const claim: (options: TransferOptions, direction: string, name: string, 
 export const enqueue: (ticket: number) => boolean;
 export const ready: (ticket: number) => Promise<void>;
 export const withdraw: (ticket: number) => boolean;
+/** 请求中止已经获准的单次 PUT，返回值只表示是否已接收取消请求。 */
+export const cancelUrlUpload: (ticket: number) => boolean;
 export const finish: (ticket: number) => void;
 export const release: (ticket: number) => void;

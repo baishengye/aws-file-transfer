@@ -1,6 +1,9 @@
 #pragma once
 #include "file_transfer_multipart.h"
 #include <jni.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
 #include <string>
 
 namespace {
@@ -21,6 +24,7 @@ bool check(JNIEnv* env, ft_status status) noexcept {
         case FT_EXPIRED: message = "FT_EXPIRED"; break;
         case FT_CHANGED: message = "FT_CHANGED"; break;
         case FT_UNCERTAIN: message = "FT_UNCERTAIN"; break;
+        case FT_CANCELED: message = "FT_CANCELED"; break;
         case FT_BUSY: message = "FT_BUSY"; break;
         default: message = "FT_INTERNAL"; break;
     }
@@ -57,4 +61,15 @@ bool fields(JNIEnv* env, jobjectArray input, const size_t (&limits)[N], std::str
     return true;
 }
 
+// 持有独立描述符，避免宿主从进度回调意外关闭并复用相同编号。
+struct Descriptor {
+    int fd = -1;
+    bool copy(JNIEnv* env, jint source) noexcept {
+        do {
+            fd = fcntl(source, F_DUPFD_CLOEXEC, 0);
+        } while (fd < 0 && errno == EINTR);
+        return fd >= 0 || check(env, FT_FILE_ERROR);
+    }
+    ~Descriptor() { if (fd >= 0) close(fd); }
+};
 } // namespace

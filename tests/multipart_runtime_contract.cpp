@@ -267,6 +267,10 @@ ObjectReply requestObject(const ft_s3_target&, bool, const string&, const string
 }
 
 namespace mp {
+void putUrl(const string&, const string&, const char*, int, const char* const*, uint32_t,
+            const std::atomic<bool>&, ft_transfer_progress&, ft_progress_callback, void*) {
+    throw Failure{FT_INTERNAL};
+}
 std::unique_ptr<Transport> connectUrl(const string&, const string&, const char*) {
     return std::make_unique<Remote>();
 }

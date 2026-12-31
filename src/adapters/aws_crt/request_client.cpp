@@ -15,6 +15,7 @@
 #include <aws/http/request_response.h>
 #include <aws/io/channel_bootstrap.h>
 #include <aws/io/io.h>
+#include <aws/io/stream.h>
 #include <aws/s3/s3.h>
 #include <aws/s3/s3_client.h>
 
@@ -309,6 +310,15 @@ RequestClient::RequestClient(const std::string& origin, const char* ca)
     : impl_(std::make_unique<Impl>(origin.c_str(), "", ca, nullptr, nullptr, nullptr)) {}
 
 #include "url_stream.h"
+
+Response RequestClient::putStream(const std::string& path, const char* const* headers, uint32_t count, uint64_t size,
+                                  const std::function<size_t(char*, size_t, uint64_t)>& read,
+                                  const std::function<void(uint64_t)>& tick) const {
+    if (impl_->error) return failed(impl_->error);
+    UrlStream stream;
+    return stream.put(impl_->allocator, impl_->bootstrap, impl_->endpoint, impl_->tls ? &impl_->connection : nullptr,
+                      path, headers, count, size, read, tick);
+}
 
 std::unique_ptr<GetStream> RequestClient::openGet(const std::string& path, const std::string& range,
                                                  const std::string& ifMatch) const {

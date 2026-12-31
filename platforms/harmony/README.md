@@ -1,6 +1,6 @@
 # HarmonyOS S3 文件传输 HAR 预览版
 
-独立 HAR `aws-s3-file-transfer` 对外提供小对象读写、分片上传、分段下载、任务控制、取消清理和结果确认。分片传输使用 SDK 私有 SQLite 任务库。小对象整文件请求不会自动创建任务、重试或刷新凭证。完整类型与参数见[中文 API 参考](../../docs/api.md)。
+独立 HAR `aws-s3-file-transfer` 对外提供小对象读写、预签名 PUT 直传、分片上传、分段下载、任务控制、取消清理和结果确认。分片传输使用 SDK 私有 SQLite 任务库。小对象整文件请求不会自动创建任务、重试或刷新凭证。完整类型与参数见[中文 API 参考](../../docs/api.md)。
 
 ## 构建与真机验证
 
@@ -33,6 +33,28 @@ async function roundTrip(target: S3Target, sourceFd: number, stageFd: number): P
 - 上传源须为可读、支持按偏移读取的普通文件。下载目标须为新建的私有空文件，可写、无追加标志、无多重硬链接，建议权限 `0600`。传输期间不要修改文件。ArkTS 桥在排队前复制 fd，宿主负责关闭原 fd。下载成功后由宿主发布文件，失败时丢弃临时文件。
 - 两个方法均返回 `Promise<S3Result>`，结果含 `bytes`、`httpStatus`、`etag`。下载的 `expectedETag` 必须保留双引号。版本不符或文件变化会以 `FT_CHANGED` 拒绝，其他常见错误包括 `FT_INVALID`、`FT_EXPIRED`、`FT_TOO_LARGE`、`FT_FILE_ERROR`、`FT_NOT_FOUND` 和 `FT_S3_FAILED`。
 - [小对象 C ABI](../../include/file_transfer_s3.h) 的 `ft_s3_put_fd`、`ft_s3_get_fd` 为同步调用。请在工作线程执行，初始化目标和结果结构的 `struct_size`、`abi_version`，保持输入字符串及借用的 fd 有效直至函数返回。
+
+## ArkTS 预签名 PUT 直传
+
+从 0.5.0 起，使用服务端签发的完整 PUT 地址，通过 `UrlUpload.uploadByUrl` 直接读取文件描述符。单次请求流式发送，支持零字节和超过 8 MiB 的文件，无需临时凭证。实际大小上限取决于服务端。调用时保持文件不变，宿主负责关闭原 fd。
+
+```ts
+import { UrlUpload, UrlUploadTarget, TransferOptions, TransferProgress } from 'aws-s3-file-transfer'
+
+async function uploadOnce(directory: string, taskId: string, url: string, fd: number,
+  report: (progress: TransferProgress) => void): Promise<TransferProgress> {
+  const target: UrlUploadTarget = { url: url, headers: ['Content-Type', 'application/pdf'] }
+  const options: TransferOptions = {
+    directory: directory, scope: 'example', taskId: taskId,
+    partBytes: 5242880, concurrency: 1, maxParts: 0
+  }
+  return UrlUpload.uploadByUrl(target, fd, options, report)
+}
+```
+
+- `headers` 按名称和值交替传入，示例假定服务端签名要求 `application/pdf`。未指定额外请求头时可以省略。地址和请求头均不可记录到日志。
+- 使用原生调度器，单次占用一个上传名额和一个请求名额。`partBytes` 仅为兼容已有选项保留。进度条使用 `transferredBytes`，成功后才确认全部字节。不保存断点，不需要 `acknowledge`。
+- 如需取消，先用 `TransferScheduler.claimUrlUpload(options, url.split('?')[0])` 申请实例，依次调用 `enqueue(ticket)` 和 `ready(ticket)`，获准后把 `ticket` 加入传输参数。等待时调用 `withdraw(ticket)`，获准后调用 `cancelUrlUpload(ticket)`。原调用结束后在 `finally` 中调用 `release(ticket)`。取消或丢失响应时，重传前先核实服务端结果。
 
 ## ArkTS 分片传输
 

@@ -1042,3 +1042,28 @@ test('托管预签名下载只记录任务和方向，暂停后重建实例再�
   assert.deepEqual(controls, ['cancel', ['cleanupByUrl', signed.resourceId, 'one']])
   assert.deepEqual([calls.length, journal.size, tickets.size], [0, 0, 0])
 })
+
+test('单次 URL 上传仅转发 PUT 授权，按就绪、进度和取消结果通知调用方', async () => {
+  const { api, s3 } = fixture(() => assert.fail('不能调用分片 API'));
+  const grant = { url: signed.url, headers: ['Content-Type', 'application/pdf'] };
+  const calls = [];
+  s3.claim = (opts, op, path) => {
+    assert.deepEqual([opts, op, path], [options, 'putUrl', signed.url.split('?')[0]]);
+    return 23;
+  };
+  s3.cancelUrlUpload = ticket => {
+    assert.equal(ticket, 23);
+    return true;
+  };
+  s3.uploadByUrl = async (current, fd, opts, ca, report, admit) => {
+    assert.deepEqual([current, fd, opts, ca()], [grant, 8, { ...options, ticket: 23 }, '/ca']);
+    admit(false);
+    report({ transferredBytes: '5', confirmedBytes: '0', completed: false });
+    throw Error('FT_CANCELED');
+  };
+  const ticket = api.TransferScheduler.claimUrlUpload(options, signed.url.split('?')[0]);
+  await rejects(api.UrlUpload.uploadByUrl(grant, 8, { ...options, ticket }, p => {
+    calls.push([p.transferredBytes, p.confirmedBytes, api.TransferScheduler.cancelUrlUpload(ticket)]);
+  }, state => calls.push(state)), 'FT_CANCELED');
+  assert.deepEqual(calls, ['running', ['5', '0', true], 'canceled']);
+});

@@ -1,6 +1,7 @@
 #include "api/s3_target.h"
 #include "runtime/multipart.h"
 #include "runtime/scheduler.h"
+#include <vector>
 #include <cstddef>
 #include <cstring>
 #include <new>
@@ -151,4 +152,114 @@ extern "C" ft_status ft_s3_cleanup_url(const ft_presigned_target* target, const 
     result.struct_size = sizeof(result);
     result.abi_version = FT_ABI_VERSION;
     return invoke(nullptr, -1, nullptr, Operation::Cleanup, options, &result, nullptr, nullptr, target);
+}
+
+namespace {
+// 调度器只保留对象定位。签名查询串不参与互斥，也不能成为任务身份。
+// 路径式 S3 地址与 STS 使用相同的桶和键，避免换签、转义差异绕过目标互斥。
+ft::schedule::Identity putIdentity(ft_transfer_options& opts, const std::string& origin,
+                                   const std::string& path) {
+    opts.concurrency = 1;
+    ft::schedule::Identity id;
+    require(ft::schedule::identify(id, opts, FT_UPLOAD, origin.c_str(), "_", "_", nullptr), FT_INVALID);
+    const auto end = path.find('?');
+    std::string decoded;
+    auto digit = [](char c) { return c <= '9' ? c - '0' : (c | 32) - 'a' + 10; };
+    for (size_t i = 1; i < path.size() && i < end; ++i) {
+        char c = path[i];
+        if (c == '%') {
+            c = static_cast<char>(digit(path[i+1]) * 16 + digit(path[i+2]));
+            i += 2;
+        }
+        require(c != '\0', FT_INVALID);
+        decoded.push_back(c);
+    }
+    const auto slash = decoded.find('/');
+    if (slash != decoded.npos) decoded[slash] = '\0';
+    id.resource = "U" + ft::schedule::origin(origin) + '\0' + decoded;
+    id.directPut = true;
+    return id;
+}
+
+void validatePutHeaders(const char* const* headers, uint32_t count) {
+    require(count <= 64 && !(count % 2) && (!count || headers), FT_INVALID);
+    std::vector<std::string> names;
+    size_t total = 0;
+    for (uint32_t i = 0; i < count; i += 2) {
+        require(bounded(headers[i], 128) && bounded(headers[i+1], 8192), FT_INVALID);
+        std::string name(headers[i]);
+        for (char& c : name) {
+            if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+            require((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                    std::strchr("!#$%&'*+-.^_`|~", c), FT_INVALID);
+        }
+        for (auto forbidden : {"host", "content-length", "connection", "transfer-encoding", "authorization",
+                               "proxy-authorization", "proxy-connection", "expect", "upgrade", "trailer",
+                               "te", "keep-alive", "cookie", "range"})
+            require(name != forbidden, FT_INVALID);
+        require(std::find(names.begin(), names.end(), name) == names.end(), FT_INVALID);
+        const std::string_view value(headers[i+1]);
+        for (unsigned char c : value) require(c >= 32 && c <= 126, FT_INVALID);
+        total += name.size() + value.size();
+        require(total <= 32768, FT_INVALID);
+        names.push_back(std::move(name));
+    }
+}
+
+ft_transfer_options directOptions(const ft_transfer_options* options) {
+    require(options && options->struct_size >= sizeof(*options) && options->abi_version == FT_ABI_VERSION &&
+            options->max_parts == 0, FT_INVALID);
+    return *options;
+}
+
+template<class Fn> ft_status directCall(Fn fn) noexcept {
+    try { return fn(); }
+    catch (const ft::mp::Failure& e) { return e.status; }
+    catch (const std::bad_alloc&) { return FT_OUT_OF_MEMORY; }
+    catch (...) { return FT_INTERNAL; }
+}
+} // namespace
+
+extern "C" ft_status ft_scheduler_claim_url_upload(const ft_transfer_options* options, const char* url,
+                                                     uint64_t* ticket) {
+    if (!ticket) return FT_INVALID;
+    *ticket = 0;
+    return directCall([&]() -> ft_status {
+        auto opts = directOptions(options);
+        std::string origin, path;
+        // 仅校验地址与路径，不建连接。真正的 CA 目录由执行时传入的授权提供。
+        splitUrl({sizeof(ft_presigned_target), FT_ABI_VERSION, url, nullptr, "/"}, origin, path);
+        return ft::schedule::shared().claim(putIdentity(opts, origin, path), 1, *ticket);
+    });
+}
+
+extern "C" ft_status ft_scheduler_cancel_url_upload(uint64_t ticket) {
+    return ft::schedule::guarded([&] { return ft::schedule::shared().cancelPut(ticket); });
+}
+
+extern "C" ft_status ft_s3_upload_url_fd_observed(const ft_presigned_target* grant, int fd,
+    const char* const* headers, uint32_t count, const ft_transfer_options* options,
+    ft_progress_callback callback, void* context, ft_transfer_progress* out) {
+    return directCall([&]() -> ft_status {
+        require(out && out->struct_size >= sizeof(*out) && out->abi_version == FT_ABI_VERSION, FT_INVALID);
+        ft_transfer_progress progress{};
+        progress.struct_size = sizeof(progress);
+        progress.abi_version = FT_ABI_VERSION;
+        *out = progress;
+        require(grant && grant->struct_size >= sizeof(*grant) && grant->abi_version == FT_ABI_VERSION, FT_INVALID);
+        auto opts = directOptions(options);
+        validatePutHeaders(headers, count);
+        std::string origin, path;
+        splitUrl(*grant, origin, path);
+        const auto id = putIdentity(opts, origin, path);
+        ft::schedule::Permit permit;
+        const std::atomic<bool>* canceled = nullptr;
+        const auto status = permit.acquire(opts, id, &canceled);
+        if (status != FT_OK) return status;
+        require(!canceled->load(), FT_CANCELED);
+        ft::mp::putUrl(origin, path, grant->system_ca_directory, fd, headers, count, *canceled,
+                       progress, callback, context);
+        *out = progress;
+        return FT_OK;
+    });
 }

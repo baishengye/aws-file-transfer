@@ -21,6 +21,7 @@ def pack(build, variant, dest):
     public_c = {
         "_ft_s3_upload_fd_observed", "_ft_s3_download_file_observed",
         "_ft_s3_download_url_observed", "_ft_s3_cleanup_url", "_ft_store_open",
+        "_ft_s3_upload_url_fd_observed", "_ft_scheduler_claim_url_upload", "_ft_scheduler_cancel_url_upload",
         "_ft_scheduler_claim", "_ft_scheduler_configure_ex", "_ft_scheduler_enqueue_ex",
         "_ft_store_queue_list",
     }
@@ -53,7 +54,7 @@ def pack(build, variant, dest):
     modules.mkdir()
     (modules / "module.modulemap").write_text('framework module AWSFT {\n  umbrella header "AWSFT.h"\n  export *\n}\n')
     info = dict(CFBundleExecutable="AWSFT", CFBundleName="AWSFT", CFBundleIdentifier="io.awsft.transfer",
-                CFBundleShortVersionString="0.4.0", CFBundleVersion="7", MinimumOSVersion="15.0",
+                CFBundleShortVersionString="0.5.0", CFBundleVersion="8", MinimumOSVersion="15.0",
                 CFBundleInfoDictionaryVersion="6.0", CFBundlePackageType="FMWK",
                 CFBundleSupportedPlatforms=["iPhoneSimulator" if sim else "iPhoneOS"])
     (framework / "Info.plist").write_bytes(plistlib.dumps(info))

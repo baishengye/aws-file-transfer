@@ -85,6 +85,51 @@
     }
 }
 
+// 单次 PUT 不需要分片选项。先断言票据占用同一份上传预算，再在打开网络之前取消。
+- (void)testCancelAdmittedSignedPutDoesNotWriteJournal {
+    NSMutableDictionary *options = [@{@"directory": self.directory.path, @"scope": @"a", @"taskId": @"one"} mutableCopy];
+    NSString *url = @"https://storage.invalid/%E4%B8%AD%20a.bin";
+    NSURL *file = [self.directory URLByAppendingPathComponent:@"file.bin"];
+    XCTAssertTrue([[NSData data] writeToURL:file atomically:YES]);
+    NSDictionary *request = @{@"op": @"claimUrlUpload", @"url": url, @"options": options};
+    NSNumber *ticket = [AWSFTTransfer schedule:request error:nil][@"ticket"];
+    XCTAssertNotNil(ticket);
+    if (!ticket) return;
+    NSDictionary *enqueue = @{@"op": @"enqueue", @"ticket": ticket};
+    XCTAssertEqualObjects([AWSFTTransfer schedule:enqueue error:nil][@"queued"], @NO);
+    [self expectFiles:1 waiting:0 reserved:1];
+    NSDictionary *cancel = @{@"op": @"cancelUrlUpload", @"ticket": ticket};
+    XCTAssertEqualObjects([AWSFTTransfer schedule:cancel error:nil][@"canceled"], @YES);
+    options[@"ticket"] = ticket;
+    NSError *error = nil;
+    NSDictionary *headers = @{@"Content-Type": @"application/octet-stream"};
+    XCTAssertNil([AWSFTTransfer uploadByURL:[url stringByAppendingString:@"?x=a%2Bb"] source:file headers:headers
+                                    options:options progress:nil error:&error]);
+    XCTAssertEqual(error.code, FT_CANCELED);
+    XCTAssertEqualObjects(error.localizedDescription, @"FT_CANCELED");
+    XCTAssertEqual(ft_scheduler_release(ticket.unsignedLongLongValue), FT_OK);
+    [self expectFiles:0 waiting:0 reserved:0];
+    NSArray *items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:self.directory.path error:nil];
+    XCTAssertEqualObjects(items, @[@"file.bin"]);
+}
+
+- (void)testRejectInvalidSignedPutHeaders {
+    NSURL *file = [self.directory URLByAppendingPathComponent:@"file.bin"];
+    XCTAssertTrue([[NSData data] writeToURL:file atomically:YES]);
+    // %c 格式化会跳过零字符，按 UTF-16 数组构造才能实际覆盖内嵌 NUL。
+    const unichar chars[] = {'a', 0, 'b'};
+    NSString *nul = [NSString stringWithCharacters:chars length:3];
+    for (NSDictionary *fields in @[@{@"Host": @"localhost"}, @{@"content-Length": @"0"},
+                                     @{@"x-meta": @"one", @"X-Meta": @"two"},
+                                     @{@"X-Meta": @"one\r\nX-Other: two"}, @{@"X-Meta": nul}]) {
+        NSError *error = nil;
+        XCTAssertNil([AWSFTTransfer uploadByURL:@"https://storage.invalid/a" source:file headers:fields
+                                        options:self.options progress:nil error:&error]);
+        XCTAssertEqual(error.code, FT_INVALID);
+    }
+    [self expectFiles:0 waiting:0 reserved:0];
+}
+
 - (void)testTaskReopenAndScopeIsolation {
     // 用 C API 创建任务，关闭后通过 Objective-C API 再次打开同一任务库。
     ft_store *store = NULL;

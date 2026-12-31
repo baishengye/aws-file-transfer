@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <functional>
 #include <cstdint>
 #include <cstddef>
 #include <memory>
@@ -41,6 +42,10 @@ public:
     RequestClient(const std::string& origin, const char* ca);
     std::unique_ptr<GetStream> openGet(const std::string& path, const std::string& range,
                                        const std::string& ifMatch = {}) const;
+    /// PUT 请求体由工作线程按需填充，tick 在等待可写和响应期间也可中断任务。
+    Response putStream(const std::string& path, const char* const* headers, uint32_t count, uint64_t size,
+                       const std::function<size_t(char*, size_t, uint64_t)>& read,
+                       const std::function<void(uint64_t)>& tick) const;
     RequestClient(const RequestClient&) = delete;
     RequestClient& operator=(const RequestClient&) = delete;
 

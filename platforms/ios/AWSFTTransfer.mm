@@ -17,7 +17,8 @@ id failure(ft_status code, NSError **error) {
             @"FT_OUT_OF_MEMORY", @"FT_INTERNAL", @"FT_TOO_LARGE", @"FT_S3_FAILED",
             @"FT_FILE_ERROR", @"FT_EXPIRED", @"FT_CHANGED", @"FT_UNCERTAIN", @"FT_BUSY"
         };
-        NSString *name = code >= 0 && code <= FT_BUSY ? names[code] : @"FT_INTERNAL";
+        NSString *name = code == FT_CANCELED ? @"FT_CANCELED" :
+                         code >= 0 && code <= FT_BUSY ? names[code] : @"FT_INTERNAL";
         *error = [NSError errorWithDomain:@"AWSFTTransfer" code:code
                                  userInfo:@{NSLocalizedDescriptionKey: name}];
     }
@@ -106,6 +107,14 @@ struct Inputs {
         options.scope = text(dict[@"scope"], 100);
         if (needsTask) options.task_id = text(dict[@"taskId"], 255);
         return options.directory && options.scope && (!needsTask || options.task_id);
+    }
+
+    // 单次上传沿用任务身份和可选票据，无须为分片参数提供占位值。
+    bool readPutOptions(NSDictionary *dict) {
+        if (!location(dict, true)) return false;
+        options.concurrency = 1;
+        return (!dict[@"maxParts"] || (integer(dict[@"maxParts"], options.max_parts) && !options.max_parts)) &&
+               (!dict[@"ticket"] || (integer(dict[@"ticket"], options.scheduler_ticket) && options.scheduler_ticket));
     }
 
     bool readOptions(NSDictionary *dict) {
@@ -309,6 +318,11 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
         if ((request[@"uploads"] && !integer(request[@"uploads"], uploads)) ||
             (request[@"downloads"] && !integer(request[@"downloads"], downloads))) return failure(FT_INVALID, error);
         status = ft_scheduler_configure_ex(files, parts, requests, uploads, downloads);
+    } else if ([op isEqual:@"claimUrlUpload"]) {
+        Inputs input;
+        if (!input.readPutOptions(request[@"options"])) return failure(FT_INVALID, error);
+        status = ft_scheduler_claim_url_upload(&input.options, input.text(request[@"url"], 32768), &ticket);
+        return status == FT_OK ? @{@"ticket": @(ticket)} : failure(status, error);
     } else if ([op isEqual:@"claim"]) {
         Inputs input;
         NSDictionary *options = request[@"options"];
@@ -328,6 +342,11 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
     } else {
         if (!integer(request[@"ticket"], ticket) || !ticket) return failure(FT_INVALID, error);
         if ([op isEqual:@"withdraw"]) return @{@"withdrawn": @(ft_scheduler_withdraw(ticket) == FT_OK)};
+        if ([op isEqual:@"cancelUrlUpload"]) {
+            status = ft_scheduler_cancel_url_upload(ticket);
+            if (status == FT_CONFLICT || status == FT_NOT_FOUND) return @{@"canceled": @NO};
+            return status == FT_OK ? @{@"canceled": @YES} : failure(status, error);
+        }
         if ([op isEqual:@"enqueue"]) {
             // 在同一次调度中取得等待标记，避免用全局统计推断单个任务的状态。
             uint32_t queued = 0;
@@ -353,6 +372,35 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
 + (NSDictionary *)upload:(NSDictionary *)target source:(NSURL *)url options:(NSDictionary *)options
                 progress:(AWSFTProgress)progress error:(NSError **)error {
     return transfer(Operation::Upload, target, url, nil, options, progress, error);
+}
+
++ (NSDictionary *)uploadByURL:(NSString *)url source:(NSURL *)file
+                      headers:(NSDictionary<NSString *, NSString *> *)headers options:(NSDictionary *)options
+                     progress:(AWSFTProgress)progress error:(NSError **)error {
+    Inputs input;
+    if (!input.readPutOptions(options) || (headers && ![headers isKindOfClass:NSDictionary.class]) ||
+        headers.count > 32) return failure(FT_INVALID, error);
+    // 只借用本次调用的文件和授权。签名路径、查询串与头字段均不经过 URL 组件重组。
+    input.presigned = {sizeof(ft_presigned_target), FT_ABI_VERSION, input.text(url, 32768), nullptr, "/"};
+    if (!input.presigned.url) return failure(FT_INVALID, error);
+    const char *fields[64];
+    uint32_t count = 0;
+    for (NSString *name in headers) {
+        const char *key = input.text(name, 128);
+        const char *value = input.text(headers[name], 8192);
+        if (!key || !value || count >= 64) return failure(FT_INVALID, error);
+        fields[count++] = key;
+        fields[count++] = value;
+    }
+    LocalFile source;
+    if (!source.source(file)) return failure(FT_FILE_ERROR, error);
+    ft_transfer_progress out{};
+    out.struct_size = sizeof(out);
+    out.abi_version = FT_ABI_VERSION;
+    __attribute__((objc_precise_lifetime)) AWSFTProgress listener = [progress copy];
+    auto status = ft_s3_upload_url_fd_observed(&input.presigned, source.fd, count ? fields : nullptr, count,
+        &input.options, listener ? report : nullptr, (__bridge void *)listener, &out);
+    return status == FT_OK ? progressInfo(out) : failure(status, error);
 }
 
 + (NSDictionary *)download:(NSDictionary *)target destination:(NSString *)name options:(NSDictionary *)options

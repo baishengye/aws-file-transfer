@@ -1,12 +1,5 @@
 #include "transfer_channel.h"
 #include "system_ca.h"
-#include <jni.h>
-
-#include <cerrno>
-#include <cstring>
-#include <fcntl.h>
-#include <string>
-#include <unistd.h>
 
 namespace {
 struct Target {
@@ -28,18 +21,6 @@ struct Target {
             for (size_t j = 0; j < text[i].size(); ++j) p[j] = 0;
         }
     }
-};
-
-// 持有独立描述符，避免宿主从进度回调意外关闭并复用相同编号。
-struct Descriptor {
-    int fd = -1;
-    bool copy(JNIEnv* env, jint source) noexcept {
-        do {
-            fd = fcntl(source, F_DUPFD_CLOEXEC, 0);
-        } while (fd < 0 && errno == EINTR);
-        return fd >= 0 || check(env, FT_FILE_ERROR);
-    }
-    ~Descriptor() { if (fd >= 0) close(fd); }
 };
 } // namespace
 

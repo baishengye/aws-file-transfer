@@ -1,8 +1,8 @@
 import certManager from '@ohos.security.certManager';
 import systemDateTime from '@ohos.systemDateTime';
 import native, { TransferSnapshot, QueueRecord } from 'libftcore.so';
-import s3, { S3Target, PresignedTarget, S3Result, SmallObjectProgress, TransferOptions, TransferProgress, TransferProgressEvent, TransferStats } from 'libfts3.so';
-export { TransferSnapshot, QueueRecord, S3Target, PresignedTarget, S3Result, SmallObjectProgress, TransferOptions, TransferProgress, TransferProgressEvent, TransferStats };
+import s3, { S3Target, PresignedTarget, UrlUploadTarget, S3Result, SmallObjectProgress, TransferOptions, TransferProgress, TransferProgressEvent, TransferStats } from 'libfts3.so';
+export { TransferSnapshot, QueueRecord, S3Target, PresignedTarget, UrlUploadTarget, S3Result, SmallObjectProgress, TransferOptions, TransferProgress, TransferProgressEvent, TransferStats };
 
 /** 单个文件的可见状态。partial 表示达到本轮片数上限，调用方仍需继续传输。 */
 export type TransferState = 'queued' | 'running' | 'paused' | 'retrying' | 'partial' |
@@ -111,6 +111,25 @@ export class SmallObjectTransfer {
   static get(target: S3Target, fd: number, expectedETag: string,
     onProgress?: (progress: SmallObjectProgress) => void): Promise<S3Result> {
     return observeSmall(() => s3.get(target, fd, expectedETag, systemCA), onProgress);
+  }
+}
+
+/** 单次预签名 PUT 直传。由原生调度器分配名额，不创建任务库记录、不重试。 */
+export class UrlUpload {
+  /**
+   * 使用完整 PUT 地址流式上传文件，保留签名及服务端指定的请求头。
+   * @param target 预签名 URL 和可选的请求头名值数组。
+   * @param fd 有读取权限的完整文件。入队时复制描述符，宿主关闭原描述符，并保持文件内容不变。
+   * @param options 任务身份及调度参数。concurrency 设为 1，maxParts 设为 0，partBytes 不影响实际传输。
+   * @param onProgress 可选的字节进度回调，只有成功响应才会确认文件字节。
+   * @param onStateChange 可选的等待、运行和结束通知。
+   * @returns 成功后返回最终进度。取消或丢失响应时远端可能已经写入，重传前应先核实。
+   */
+  static uploadByUrl(target: UrlUploadTarget, fd: number, options: TransferOptions,
+    onProgress?: (progress: TransferProgress) => void, onStateChange?: (state: TransferState) => void): Promise<TransferProgress> {
+    if (onStateChange !== undefined && typeof onStateChange !== 'function') return Promise.reject(new Error('FT_INVALID'));
+    const pending = s3.uploadByUrl(target, fd, options, systemCA, onProgress, observeAdmission(onStateChange));
+    return observeResult(pending, onStateChange);
   }
 }
 
@@ -984,6 +1003,25 @@ export class TransferScheduler {
   }
 
   /**
+   * 为单次 PUT 占用实例和写入目标。enqueue、ready 后将 ticket 传给 UrlUpload.uploadByUrl。
+   * @param options 任务身份及调度参数，不含 ticket。
+   * @param url 已编码的地址，调度器只需协议、主机及路径，无需签名查询参数。
+   * @returns 仅在本进程有效的实例编号。原调用结束后使用 release 释放。
+   */
+  static claimUrlUpload(options: TransferOptions, url: string): number {
+    return s3.claim(options, 'putUrl', url);
+  }
+
+  /**
+   * 请求取消已获准的预签名 PUT。仍在排队时请调用 withdraw。
+   * @param ticket 已获准的单次 PUT 实例编号。
+   * @returns 仅表示已接收请求，实际结果取决于原上传 Promise。
+   */
+  static cancelUrlUpload(ticket: number): boolean {
+    return s3.cancelUrlUpload(ticket);
+  }
+
+  /**
    * 占用任务和本地写入目标，直至调用 release。
    * @param options 传输参数，不含 ticket。
    * @param destination 任务目录内的单个文件名。
@@ -1014,7 +1052,7 @@ export class TransferScheduler {
   /**
    * 仅撤回仍在等待的申请，实例与目标保留。
    * @param ticket 已入队的实例编号。
-   * @returns 撤回成功返回 true。已执行的任务需要通过任务库控制。
+   * @returns 撤回成功返回 true。已执行的分片任务通过任务库控制，单次 PUT 使用 cancelUrlUpload。
    */
   static withdraw(ticket: number): boolean {
     return s3.withdraw(ticket);

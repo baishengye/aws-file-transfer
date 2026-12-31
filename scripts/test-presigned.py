@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""使用已构建的移动核心测试库和回环 HTTP，覆盖预签名 GET 协议及断点安全。"""
+"""使用已构建的移动核心测试库和回环 HTTP，覆盖预签名 PUT 与 GET 协议及断点安全。"""
 import ctypes as C
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
@@ -43,6 +43,12 @@ def load(library):
     sdk.ft_store_change.argtypes = [C.c_void_p, S, L, U]
     sdk.ft_store_close.argtypes = [C.c_void_p]
     sdk.ft_store_close.restype = None
+    sdk.ft_s3_upload_url_fd_observed.argtypes = [C.POINTER(Target), C.c_int, C.POINTER(S), U, C.POINTER(Options),
+                                                 Report, C.c_void_p, C.POINTER(Progress)]
+    sdk.ft_scheduler_claim_url_upload.argtypes = [C.POINTER(Options), S, C.POINTER(L)]
+    sdk.ft_scheduler_enqueue.argtypes = [L]
+    sdk.ft_scheduler_cancel_url_upload.argtypes = [L]
+    sdk.ft_scheduler_release.argtypes = [L]
     return sdk
 
 
@@ -65,6 +71,33 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+    def do_PUT(self):
+        s = self.server
+        size = int(self.headers['Content-Length'])
+        s.puts.append((self.path, self.headers, size))
+        self.close_connection = True
+        try:
+            received = bytearray()
+            while len(received) < size and not s.early:
+                block = self.rfile.read(min(65536, size - len(received)))
+                if not block:
+                    return
+                received.extend(block)
+                if s.slow:
+                    time.sleep(.006)
+            s.received = received
+            self.send_response(s.status)
+            self.send_header('Connection', 'close')
+            self.send_header('Content-Length', str(len(s.error)))
+            if s.status == 200:
+                self.send_header('ETag', '"put"')
+            if s.status == 302:
+                self.send_header('Location', '/never')
+            self.end_headers()
+            self.wfile.write(s.error)
+        except (ConnectionResetError, BrokenPipeError):
+            pass
 
     def do_GET(self):
         s = self.server
@@ -104,6 +137,81 @@ class Handler(BaseHTTPRequestHandler):
                     time.sleep(.02)
         except (ConnectionResetError, BrokenPipeError):
             pass
+
+
+def put(sdk, root, url, source, headers=(), expected=0, cancel=False):
+    target = Target(C.sizeof(Target), 1, url.encode(), None, b'/')
+    opts = Options(C.sizeof(Options), 1, os.fsencode(root), b'put', b'direct', 5242880, 1, 0, 0)
+    data = (S * len(headers))(*headers)
+    events = []
+    out = Progress(C.sizeof(Progress), 1)
+    ticket = L()
+    if cancel:
+        plain = url.split('?')[0].encode()
+        assert sdk.ft_scheduler_claim_url_upload(C.byref(opts), plain, C.byref(ticket)) == 0
+        other = Options(C.sizeof(Options), 1, os.fsencode(root), b'put', b'other', 5242880, 1, 0, 0)
+        assert sdk.ft_scheduler_claim_url_upload(C.byref(other), (plain+b'?new'), C.byref(L())) == 3
+        opts.ticket = ticket.value
+        assert sdk.ft_scheduler_enqueue(ticket) == 0
+
+    def report(ptr, _):
+        p = ptr.contents
+        events.append((p.live, p.confirmed, p.completed))
+        if cancel and p.live:
+            sdk.ft_scheduler_cancel_url_upload(ticket)
+
+    with source.open('rb') as f:
+        f.seek(1)
+        result = sdk.ft_s3_upload_url_fd_observed(C.byref(target), f.fileno(), data, len(headers),
+                                                  C.byref(opts), Report(report), None, C.byref(out))
+        assert f.tell() == 1
+    if cancel:
+        assert sdk.ft_scheduler_release(ticket) == 0
+    assert result == expected, ('PUT', result, expected)
+    if result == 0:
+        total = source.stat().st_size
+        assert events[0] == (0, 0, 0) and events[-1] == (total, total, 1)
+        assert all(b == c == 0 for _, b, c in events[:-1]) and events == sorted(events)
+        assert out.completed and out.live == out.confirmed == total and not out.parts and not out.reused
+    else:
+        assert not out.completed and not any(ev[2] for ev in events)
+    return out, events
+
+
+def exercise_put(sdk, server, root):
+    suffix = '/bucket/ab%2Fcd%20e?z=a+b&X-Amz-Signature=private&z=3%2B4'
+    url = f'http://127.0.0.1:{server.server_port}' + suffix
+    source = root / 'source.bin'
+    source.write_bytes(os.urandom(13 * 1024**2 + 9))
+    server.puts = []
+    server.slow, server.early, server.error, server.status = True, False, b'', 200
+    for h in [(b'host', b'bad'), (b'A', b'b', b'a', b'd'), (b'bad name', b'x'), (b'header',),
+              (b'X-Test', b'a\r\nBad: header'), (b'Content-Length', b'1'), (b'Transfer-Encoding', b'chunked')]:
+        put(sdk, root, url, source, h, expected=1)
+    assert not server.puts
+    out, events = put(sdk, root, url, source, (b'Content-Type', b'image/png', b'X-Amz-Meta-Foo', b'bar'))
+    assert out.etag == b'"put"' and any(0 < a < out.total for a, _, _ in events)
+    assert len(server.puts) == 1 and server.received == source.read_bytes()
+    path, headers, size = server.puts[0]
+    assert path == suffix and size == out.total and headers['Content-Type'] == 'image/png'
+    assert headers['X-Amz-Meta-Foo'] == 'bar' and not headers['Authorization'] and not headers['Transfer-Encoding']
+    put(sdk, root, url, source, cancel=True, expected=15)
+    server.slow = False
+    # 即使对端在收完整个文件前已回复成功，也绝不能把本地任务标成已完成。
+    server.early = True
+    put(sdk, root, url, source, expected=8)
+    server.early = False
+    source.write_bytes(b'')
+    for status, expected in [(200, 0), (201, 0), (204, 0), (302, 8), (403, 8), (412, 11), (500, 8)]:
+        server.status = status
+        before = len(server.puts)
+        put(sdk, root, url, source, expected=expected)
+        assert len(server.puts) == before + 1
+    server.status = 403
+    server.error = b'<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>'
+    put(sdk, root, url, source, expected=10)
+    assert list(root.iterdir()) == [source]
+    print('PASS single PUT >8 MiB, byte equality, headers, real-time progress, cancel, zero bytes, errors, no DB')
 
 
 def exercise(sdk, s, root):
@@ -204,7 +312,7 @@ def cancel(sdk, root):
         assert reader.execute("SELECT intent,temporary_id FROM transfer_tasks WHERE task_id='cancel'").fetchone() == (2, '')
 
 
-def presign(fixture, suffix):
+def presign(fixture, suffix, method='GET'):
     """测试服务端只使用回环 RustFS 的临时凭证。客户端仅获得签好的 URL。"""
     import datetime
     import hashlib
@@ -226,11 +334,12 @@ def presign(fixture, suffix):
     scope = now[:8] + '/us-east-1/s3/aws4_request'
     algorithm = 'AWS4-HMAC-SHA256'
     params = {'X-Amz-Algorithm': algorithm, 'X-Amz-Credential': access + '/' + scope,
-              'X-Amz-Date': now, 'X-Amz-Expires': '900', 'X-Amz-SignedHeaders': 'host',
+              'X-Amz-Date': now, 'X-Amz-Expires': '900', 'X-Amz-SignedHeaders': 'host' if method == 'GET' else 'content-type;host',
               'X-Amz-Security-Token': token}
     query = urlencode(sorted(params.items()), quote_via=quote, safe='-_.~')
     path = '/' + fixture['BUCKET'] + suffix
-    request = '\n'.join(['GET', path, query, 'host:' + urlsplit(endpoint).netloc + '\n', 'host', 'UNSIGNED-PAYLOAD'])
+    signed = ('content-type:application/octet-stream\n' if method == 'PUT' else '') + 'host:' + urlsplit(endpoint).netloc + '\n'
+    request = '\n'.join([method, path, query, signed, params['X-Amz-SignedHeaders'], 'UNSIGNED-PAYLOAD'])
     string = '\n'.join([algorithm, now, scope, hashlib.sha256(request.encode()).hexdigest()])
     key = ('AWS4' + secret).encode()
     for field in scope.split('/'):
@@ -247,7 +356,9 @@ def rustfs(sdk, root):
         assert process.stdout.readline().startswith(b'READY ')
         suffix = '/presigned.bin'
         data = os.urandom(13 * 1024**2 + 9)
-        fixture['request']('PUT', suffix, data)
+        src = root / 'put.bin'
+        src.write_bytes(data)
+        put(sdk, root, presign(fixture, suffix, 'PUT'), src, (b'Content-Type', b'application/octet-stream'))
         url = presign(fixture, suffix)
         partial, _ = transfer(sdk, root, url, task='rustfs', limit=1)
         assert partial.parts == 1 and not partial.completed
@@ -257,7 +368,7 @@ def rustfs(sdk, root):
         assert final.reused == 1 and final.completed and (root/'rustfs.bin').read_bytes() == data
         for db in root.glob('ft-*/file-transfer.db*'):
             assert b'X-Amz-' not in db.read_bytes()
-        print('PASS RustFS STS, SigV4 GET, new credentials, resumed file byte equality')
+        print('PASS RustFS STS, SigV4 PUT + GET, new credentials, resumed file byte equality')
     finally:
         process.terminate()
         process.wait(timeout=15)
@@ -273,6 +384,7 @@ if __name__ == '__main__':
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
+            exercise_put(sdk, server, Path(td).resolve())
             exercise(sdk, server, Path(td).resolve())
         finally:
             server.shutdown()

@@ -14,6 +14,7 @@ typedef void (^AWSFTStateChange)(NSString *state);
  * 临时凭证模式下，target 包含 endpoint、region、bucket、objectKey、accessKeyId、secretAccessKey、
  * sessionToken 和 expirationUnixSeconds。每次调用重新传入有效临时凭证。
  * 预签名下载单独使用 downloadByURL，target 仅需 url 和 resourceId。
+ * 预签名上传使用 uploadByURL，直接提供完整 PUT 地址和对应的签名请求头。
  * options 包含 directory、scope、taskId、partBytes、concurrency 和 maxParts。
  * concurrency 为 1 至 4 的整数，实际分片并发同时受全局配置限制。
  * directory 是已存在的应用私有目录绝对路径。返回 nil 或 NO 表示失败，
@@ -34,7 +35,11 @@ __attribute__((visibility("default")))
  * 分片上限 parts（1 至 4）、全局请求名额 requests（1 至 32），三者默认均为 2。
  * uploads 和 downloads 分别限制同时上传或下载的文件数（1 至 8），省略时各取 files。
  * 仅在没有任务实例时允许配置。stats 返回 running、waiting、reservedRequests。
- * 任务建议通过 AWSFTManagedTask 管理。
+ * 分片任务建议通过 AWSFTManagedTask 管理。单次 PUT 不创建持久化任务。
+ *
+ * PUT 通过 claimUrlUpload 登记 options 和移除查询串的 url，沿用 enqueue、whenReady 和 release。
+ * 已获准时使用 cancelUrlUpload 和 ticket 请求取消，返回 canceled 标记请求是否已接受。
+ * 等待中仍使用 withdraw 撤回。实际结果以传输函数返回值为准。
  *
  * 自定义桥可用 claim 登记 direction、options 与写入目标，返回 ticket。上传目标
  * 为 endpoint、bucket、objectKey，下载为 destination。enqueue 返回 queued 布尔值，
@@ -54,6 +59,20 @@ __attribute__((visibility("default")))
                            options:(NSDictionary *)options
                           progress:(nullable AWSFTProgress)progress
                              error:(NSError * _Nullable * _Nullable)error;
+
+/**
+ * 通过预签名 PUT 地址流式上传一个普通文件，无须 STS 凭证。地址需保持原始编码。
+ * headers 仅传服务端要求的请求头，最多 32 对，不得自行指定 Host 或 Content-Length。
+ * options 需包含 directory、scope、taskId，可选 ticket。每次只占一个请求名额。
+ * 传输中请保持文件不变。仅在收到成功响应后确认字节数，无 ETag 时返回空字符串。
+ * 无分片、断点或自动重试。取消或丢失响应时远端可能已写入，重试前请核实结果。
+ */
++ (nullable NSDictionary *)uploadByURL:(NSString *)url
+                                source:(NSURL *)file
+                               headers:(nullable NSDictionary<NSString *, NSString *> *)headers
+                               options:(NSDictionary *)options
+                              progress:(nullable AWSFTProgress)progress
+                                 error:(NSError * _Nullable * _Nullable)error;
 
 /// 分段下载到 directory 下的单个文件名。全部校验成功后发布，禁止覆盖已有文件。
 + (nullable NSDictionary *)download:(NSDictionary *)target

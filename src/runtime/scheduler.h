@@ -2,6 +2,7 @@
 // 仅由分片 C 接口的实现单元编译，保证同一个 SDK 映像内所有平台入口共享预算。
 #include "file_transfer_multipart.h"
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstring>
@@ -42,7 +43,7 @@ std::string origin(std::string endpoint) {
     return endpoint;
 }
 
-struct Identity { std::string task, resource; uint32_t direction; };
+struct Identity { std::string task, resource; uint32_t direction; bool directPut = false; };
 
 bool identify(Identity& id, const ft_transfer_options& o, uint32_t direction, const char* endpoint,
               const char* bucket, const char* key, const char* destination) {
@@ -80,6 +81,8 @@ struct Instance {
     uint64_t order = 0;
     State state = State::Held;
     bool registered = false, executing = false;
+    // 取消意图只在本次调度期间有效，不触碰任何持久化的同名任务。
+    std::atomic<bool> canceled{false};
     Notification listener{};
     std::list<uint64_t>::iterator position{};
     Instance(Identity&& value, uint32_t weight) : id(std::move(value)), slots(weight) {}
@@ -178,6 +181,7 @@ public:
             if (it == jobs.end()) return FT_NOT_FOUND;
             auto& job = it->second;
             if (job.state != State::Held) return FT_BUSY;
+            job.canceled = false;
             auto& queue = fifo[job.id.direction];
             job.position = queue.insert(queue.end(), ticket);
             job.order = ++nextOrder;
@@ -242,15 +246,29 @@ public:
         return FT_OK;
     }
 
-    ft_status begin(uint64_t ticket, const Identity& id, uint32_t& concurrency) {
+    ft_status cancelPut(uint64_t ticket) {
         std::lock_guard<std::mutex> lock(mutex);
         auto it = jobs.find(ticket);
         if (it == jobs.end()) return FT_NOT_FOUND;
         auto& job = it->second;
-        if (job.state != State::Ready || job.id.task != id.task || job.id.resource != id.resource)
+        if (!job.id.directPut || job.state != State::Ready) return FT_CONFLICT;
+        job.canceled = true;
+        return FT_OK;
+    }
+
+    ft_status begin(uint64_t ticket, const Identity& id, uint32_t& concurrency,
+                    const std::atomic<bool>** cancel) {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = jobs.find(ticket);
+        if (it == jobs.end()) return FT_NOT_FOUND;
+        auto& job = it->second;
+        if (job.state != State::Ready || job.id.task != id.task || job.id.resource != id.resource ||
+            job.id.directPut != id.directPut)
             return FT_CONFLICT;
         if (job.executing) return FT_BUSY;
         job.executing = true;
+        // executing 置位期间 end 不会删除实例，unordered_map 扩容也不使元素地址失效。
+        if (cancel) *cancel = &job.canceled;
         concurrency = std::min(concurrency, job.slots);
         return FT_OK;
     }
@@ -294,6 +312,10 @@ public:
         Identity id;
         if (!identify(id, opts, destination ? FT_DOWNLOAD : FT_UPLOAD,
                       target.endpoint, target.bucket, target.object_key, destination)) return FT_INVALID;
+        return acquire(opts, id, nullptr);
+    }
+    ft_status acquire(ft_transfer_options& opts, const Identity& id, const std::atomic<bool>** cancel) {
+        if (executing) return FT_BUSY;
         token = opts.scheduler_ticket;
         if (!token) {
             Gate gate;
@@ -306,7 +328,7 @@ public:
             gate.condition.wait(lock, [&] { return gate.ready; });
             if (gate.status != FT_OK) return gate.status;
         }
-        auto status = shared().begin(token, id, opts.concurrency);
+        auto status = shared().begin(token, id, opts.concurrency, cancel);
         if (status == FT_OK) active = executing = true;
         return status;
     }

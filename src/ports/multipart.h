@@ -33,6 +33,10 @@ struct Transport {
 /// 生产实现通过 CRT 提供。离线测试在链接时替换这三个入口，不访问网络。
 std::unique_ptr<Transport> connect(const ft_s3_target& target, const std::string& path);
 std::unique_ptr<Transport> connectUrl(const std::string& origin, const std::string& path, const char* ca);
+/// 单次 PUT 独立于分片协议，复用 HTTP 连接能力和进度结构。
+void putUrl(const std::string& origin, const std::string& path, const char* ca, int fd,
+            const char* const* headers, uint32_t count, const std::atomic<bool>& canceled,
+            ft_transfer_progress& progress, ft_progress_callback callback, void* context);
 std::string digest(const std::string& bytes);
 std::string sourceIdentity(int fd);
 } // namespace ft::mp

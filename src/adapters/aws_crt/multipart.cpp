@@ -8,6 +8,11 @@
 #include <aws/common/allocator.h>
 #include <charconv>
 #include <ctime>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <thread>
 
 namespace ft::mp {
@@ -121,6 +126,63 @@ public:
     uint32_t peak() const override { return static_cast<uint32_t>(client_.peakInFlight()); }
 };
 } // namespace
+
+// 无分片会话、无断点库。读取发生在工作线程，发送层一次只借用一块缓冲。
+void putUrl(const std::string& origin, const std::string& path, const char* ca, int fd,
+            const char* const* headers, uint32_t count, const std::atomic<bool>& canceled,
+            ft_transfer_progress& progress, ft_progress_callback callback, void* context) {
+    static_assert(sizeof(off_t) >= 8);
+    struct stat initial{};
+    const int flags = fcntl(fd, F_GETFL);
+    require(flags >= 0 && (flags & O_ACCMODE) != O_WRONLY && fstat(fd, &initial) == 0 &&
+            S_ISREG(initial.st_mode) && initial.st_size >= 0, FT_FILE_ERROR);
+    progress.total_bytes = static_cast<uint64_t>(initial.st_size);
+    auto unchanged = [&] {
+        struct stat now{};
+        require(fstat(fd, &now) == 0, FT_FILE_ERROR);
+#if defined(__APPLE__)
+        const auto a = initial.st_mtimespec, b = now.st_mtimespec;
+#else
+        const auto a = initial.st_mtim, b = now.st_mtim;
+#endif
+        require(initial.st_dev == now.st_dev && initial.st_ino == now.st_ino && initial.st_size == now.st_size &&
+                a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec, FT_CHANGED);
+    };
+    auto readBlock = [&](char* block, size_t limit, uint64_t offset) -> size_t {
+        ssize_t n;
+        do { n = pread(fd, block, limit, static_cast<off_t>(offset)); } while (n < 0 && errno == EINTR);
+        require(n >= 0, FT_FILE_ERROR);
+        require(n > 0, FT_CHANGED);
+        if (offset + static_cast<uint64_t>(n) == progress.total_bytes) unchanged();
+        return static_cast<size_t>(n);
+    };
+    using Clock = std::chrono::steady_clock;
+    auto last = Clock::now();
+    if (callback) callback(&progress, context);
+    auto tick = [&](uint64_t sent) {
+        require(!canceled.load(), FT_CANCELED);
+        const auto now = Clock::now();
+        const auto period = std::chrono::milliseconds(progress.transferred_bytes == sent ? 1000 : 200);
+        if (callback && now - last >= period) {
+            progress.transferred_bytes = sent;
+            callback(&progress, context);
+            last = now;
+            require(!canceled.load(), FT_CANCELED);
+        }
+    };
+    tick(0);
+    crt::RequestClient client(origin, ca);
+    auto reply = client.putStream(path, headers, count, progress.total_bytes, readBlock, tick);
+    if ((reply.status == 400 || reply.status == 403) && isExpiredUrl(reply.body)) throw Failure{FT_EXPIRED};
+    checkReply(reply, reply.status == 201 || reply.status == 204 ? reply.status : 200);
+    unchanged();
+    if (validETag(reply.etag) && reply.etag.size() < sizeof(progress.etag))
+        std::memcpy(progress.etag, reply.etag.c_str(), reply.etag.size() + 1);
+    progress.peak_in_flight = 1;
+    progress.confirmed_bytes = progress.transferred_bytes = progress.total_bytes;
+    progress.completed = 1;
+    if (callback) callback(&progress, context);
+}
 
 std::unique_ptr<Transport> connectUrl(const std::string& origin, const std::string& path, const char* ca) {
     return std::make_unique<UrlTransport>(origin, path, ca);

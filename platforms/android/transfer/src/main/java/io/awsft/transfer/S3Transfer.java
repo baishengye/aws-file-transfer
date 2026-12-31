@@ -3,6 +3,8 @@ package io.awsft.transfer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -131,7 +133,7 @@ public final class S3Transfer {
     /** 空闲时恢复默认预算，最多两个文件、每个文件两片、总计两个请求名额。 */
     public static void configure() { configure(2, 2, 2); }
 
-    /** 进程内所有分片任务共享的预算。上传和下载的文件数上限均沿用 files。 */
+    /** 进程内分片任务和 URL 直传共享的预算。上传和下载的文件数上限均沿用 files。 */
     public static void configure(int files, int parts, int requests) {
         nativeConfigure(files, parts, requests);
     }
@@ -172,11 +174,42 @@ public final class S3Transfer {
         private final Options options;
         private final long ticket;
         private final byte[] destination;
+        private final boolean urlUpload;
+
+        private Task(Options options, String url) {
+            if (options == null || options.maxParts != 0) throw invalid();
+            this.options = options;
+            this.destination = null;
+            this.urlUpload = true;
+            byte[] address = utf8(url, 32768);
+            try {
+                ticket = nativeClaimUrlUpload(options.fields, address);
+            } finally {
+                Arrays.fill(address, (byte) 0);
+            }
+        }
+
+        /** 登记单次 PUT 上传。可只传去掉查询串的地址，任务实例不保留签名。 */
+        public static Task claimUrlUpload(Options options, String url) {
+            return new Task(options, url);
+        }
+
+        /** 请求取消已获准的直传，返回 true 表示请求已受理。尚在排队时使用 withdraw。 */
+        public boolean cancelUrlUpload() {
+            return urlUpload && nativeCancelUrlUpload(ticket);
+        }
+
+        /** 在 ready 成功后使用已登记的地址和本轮名额发送一次 PUT。 */
+        public Progress uploadByUrl(String url, int fd, Map<String, String> headers, Listener listener) {
+            if (!urlUpload) throw invalid();
+            return putUrl(url, fd, headers, options, listener, ticket);
+        }
 
         private Task(Options options, byte[][] upload, byte[] destination) {
             if (options == null || !Options.acceptsPartBytes(options.partBytes, upload != null)) throw invalid();
             this.options = options;
             this.destination = destination;
+            this.urlUpload = false;
             ticket = nativeClaim(options.fields, options.concurrency, upload, destination);
         }
 
@@ -223,7 +256,7 @@ public final class S3Transfer {
 
         /** 使用本轮名额直接读取已授权的描述符，借用期间由宿主保持有效。 */
         public Progress upload(Target target, int fd, Listener listener) {
-            if (destination != null) throw invalid();
+            if (destination != null || urlUpload) throw invalid();
             return transfer(UPLOAD, target, fd, null, options, listener, ticket);
         }
 
@@ -270,7 +303,7 @@ public final class S3Transfer {
     public static final class Progress {
         /** 文件总字节数。 */
         public final long totalBytes;
-        /** 已持久化回执的累计字节数，恢复任务时只复用核验通过的分片。 */
+        /** 分片任务的已确认回执字节数。单次 PUT 仅在响应成功后确认全部字节。 */
         public final long confirmedBytes;
         /**
          * 用于显示进度的累计字节数，已包含 confirmedBytes 和当前分片的在途数据。
@@ -283,7 +316,7 @@ public final class S3Transfer {
         public final int reusedParts;
         /** 本次调用实测的并发请求峰值，尚未完成采样时为 0。 */
         public final int peakInFlight;
-        /** 合并或发布且成功记录提交后才为 true。 */
+        /** 分片任务提交成功或单次 PUT 收到成功响应后才为 true。 */
         public final boolean completed;
         /** 成功后的对象版本标识，尚未完成时为空字符串。 */
         public final String etag;
@@ -302,7 +335,7 @@ public final class S3Transfer {
     }
 
     /**
-     * 分片传输中有字节变化时，约每 200 毫秒在调用工作线程报告一次进度。
+     * 分片传输和单次 PUT 中有字节变化时，约每 200 毫秒在调用工作线程报告一次进度。
      * 起点、分片确认和任务完成另行通知。请快速返回，界面更新应派发到主线程。
      */
     @FunctionalInterface
@@ -390,6 +423,66 @@ public final class S3Transfer {
     /** 创建或继续分片上传。listener 可为 null。若返回 FT_UNCERTAIN，应先核实合并结果。 */
     public static Progress upload(Target target, int fd, Options options, Listener listener) {
         return transfer(UPLOAD, target, fd, null, options, listener);
+    }
+
+    /**
+     * 直接读取文件并使用预签名 PUT 地址上传。每次只发一个请求，无断点、无自动重试。
+     * @param url 服务器签发的完整地址，不要修改查询串或记录到日志
+     * @param fd 已授权普通文件描述符，调用结束前保持打开且内容不变
+     * @param headers 签名所需请求头，可为 null。不要提供 Host、Content-Length 等协议头
+     * @param options 包含任务标识的选项。maxParts 为零，忽略片长，固定占用一个请求名额
+     * @param listener 工作线程进度回调，可为 null
+     * @return 服务器确认后的进度，缺少 ETag 时 etag 为空字符串
+     */
+    public static Progress uploadByUrl(String url, int fd, Map<String, String> headers, Options options, Listener listener) {
+        return uploadByUrl(url, fd, headers, options, listener, null);
+    }
+
+    /** 单次 PUT 并观察排队和运行状态。需要取消时使用 Task.claimUrlUpload 管理实例。 */
+    public static Progress uploadByUrl(String url, int fd, Map<String, String> headers, Options options,
+                                       Listener listener, StateListener state) {
+        if (insideTransfer.get() != null) throw new IllegalStateException("FT_BUSY");
+        Progress value;
+        // 可能需要等待调度。提前复制原始签名头，避免宿主随后修改 Map。
+        if (headers != null && headers.size() > 32) throw invalid();
+        Map<String, String> frozen = headers == null ? null : new LinkedHashMap<>(headers);
+        try (Task task = Task.claimUrlUpload(options, url)) {
+            if (task.enqueueAndCheckQueued()) notifyState(state, "queued");
+            task.ready().toCompletableFuture().join();
+            notifyState(state, "running");
+            value = task.uploadByUrl(url, fd, frozen, listener);
+        } catch (RuntimeException | Error failure) {
+            notifyState(state, "FT_CANCELED".equals(failure.getMessage()) ? "canceled" : "failed");
+            throw failure;
+        }
+        notifyState(state, "completed");
+        return value;
+    }
+
+    private static Progress putUrl(String url, int fd, Map<String, String> headers, Options options,
+                                   Listener listener, long ticket) {
+        if (insideTransfer.get() != null) throw new IllegalStateException("FT_BUSY");
+        int count = headers == null ? 0 : headers.size();
+        if (count > 32) throw invalid();
+        byte[][] pairs = new byte[count * 2][];
+        byte[] address = utf8(url, 32768);
+        insideTransfer.set(true);
+        try {
+            if (headers != null) {
+                int index = 0;
+                for (Map.Entry<String, String> entry : headers.entrySet()) {
+                    if (index >= pairs.length) throw invalid();
+                    pairs[index++] = utf8(entry.getKey(), 128);
+                    pairs[index++] = utf8(entry.getValue(), 8192);
+                }
+                if (index != pairs.length) throw invalid();
+            }
+            return nativeUploadByUrl(address, fd, pairs, options.fields, ticket, listener);
+        } finally {
+            insideTransfer.remove();
+            Arrays.fill(address, (byte) 0);
+            for (byte[] bytes : pairs) if (bytes != null) Arrays.fill(bytes, (byte) 0);
+        }
     }
 
     /** 创建或继续分段下载。destination 是任务目录下的单个文件名，发布时拒绝覆盖。listener 可为 null。 */
@@ -513,6 +606,10 @@ public final class S3Transfer {
                                                int concurrency, int maxParts, long ticket, Listener listener);
     private static native Progress nativeByUrl(byte[] url, byte[] resourceId, byte[] destination, byte[][] options,
                                               long partBytes, int concurrency, int maxParts, long ticket, Listener listener);
+    private static native boolean nativeCancelUrlUpload(long ticket);
+    private static native long nativeClaimUrlUpload(byte[][] options, byte[] url);
+    private static native Progress nativeUploadByUrl(byte[] url, int fd, byte[][] headers, byte[][] options,
+                                                    long ticket, Listener listener);
     private static native void nativeConfigure(int files, int parts, int requests);
     private static native void nativeConfigureEx(int files, int parts, int requests, int uploads, int downloads);
     private static native int[] nativeStats();

@@ -4,6 +4,8 @@
         ft_scheduler_configure_ex;
         ft_scheduler_stats;
         ft_scheduler_claim;
+        ft_scheduler_claim_url_upload;
+        ft_scheduler_cancel_url_upload;
         ft_scheduler_enqueue;
         ft_scheduler_enqueue_ex;
         ft_scheduler_on_ready;
@@ -14,6 +16,7 @@
         ft_s3_get_fd;
         ft_s3_upload_fd;
         ft_s3_upload_fd_observed;
+        ft_s3_upload_url_fd_observed;
         ft_s3_verify_upload_fd;
         ft_s3_download_file;
         ft_s3_download_file_observed;

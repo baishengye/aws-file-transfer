@@ -4,7 +4,7 @@ plugins {
 
 // 独立 Gradle 工程和随 RN 分发的 Maven 制品使用同一版本。
 group = "io.awsft"
-version = "0.4.0"
+version = "0.5.0"
 
 // 仅诊断应用的 debug 变体可链接测试授权与本机夹具。正式 SDK 由 endpoint 显式选择协议。
 val isProbe = rootDir.canonicalFile == file("../../../examples/android-probe").canonicalFile

@@ -29,6 +29,27 @@ Gradle 默认把 32 位和 64 位的 `libawsft.so` 打进同一个 AAR。CMake �
 | `transfer/src/test/` | JVM 队列测试 |
 | `transfer/src/androidTest/` | 真机上的 JNI、任务库迁移、账号隔离与描述符测试 |
 
+### 预签名 PUT 直传
+
+从 0.5.0 起，`S3Transfer.uploadByUrl` 用一个 PUT 请求从已授权的普通文件流式读取，可以上传超过 8 MiB 的文件。调用期间保持源文件和读取权限有效。服务端需要签发 PUT 地址，签名中要求的请求头要一并传入。SDK 自动设置 Host 和 Content-Length，无需提供密钥。
+
+```java
+// 在工作线程执行。uri 来自系统选择器，url 来自业务服务器。
+S3Transfer.Options options = new S3Transfer.Options(dir, scope, taskId, 5242880L, 1, 0);
+try (AndroidSource source = AndroidSource.open(resolver, uri)) {
+    S3Transfer.Progress result = S3Transfer.uploadByUrl(url, source.fd(),
+            Collections.singletonMap("Content-Type", "application/octet-stream"), options,
+            progress -> updateProgress(progress.transferredBytes, progress.totalBytes),
+            state -> updateState(state));
+    // 成功后可读 result.etag，服务器未提供 ETag 时为空。
+}
+```
+
+- 请求头参数可传 `null`，或提供最多 32 个名称互异的请求头。示例中的 Content-Type 需按服务端签名调整。
+- 单次 PUT 共用全局并发调度，每个文件占一个请求名额，忽略片长且要求 `maxParts=0`。无断点，不自动重试，不创建待确认结果，不需要调用 acknowledge。
+- 需要主动停止时用 `S3Transfer.Task.claimUrlUpload(options, url)` 创建实例。调用 `enqueue()`，等待 `ready()` 后用 `task.uploadByUrl(url, fd, headers, listener)` 发起传输。排队时调用 `task.withdraw()`，获准后用 `task.cancelUrlUpload()` 请求取消，等调用结束再 `close()`。返回 true 表示取消请求已受理，最终以传输结果为准。
+- 仅当 `completed` 为真才能确认成功。若用户取消、响应丢失或网络中断，应先核对远端对象再决定是否重新上传。签名 URL 和请求头只在调用期间使用，请勿记入日志或任务库。
+
 ### 预签名 GET 下载
 
 从 0.4.0 起，只拿到服务端提供的下载链接时，可用 `S3Transfer.Target.presigned(url, resourceId)`。传入完整的 HTTP 或 HTTPS 地址以及稳定、非敏感的业务文件标识。不要解码链接、拼接参数或将链接用作任务标识。生产环境建议使用 HTTPS，不要在日志、崩溃报告或待办中保存签名链接。
@@ -46,14 +67,14 @@ S3Transfer.Progress result = S3Transfer.download(authorization, "report.zip", op
 - 若服务端忽略 Range 并返回 200，SDK 直接读取该响应。若返回 206 但缺少强 ETag，SDK 会重新请求完整文件。这两种情况都需要明确的文件长度，使用单连接顺序写入，恢复时从头下载。建议保持 `maxParts=0`，小于文件总片数的非零限制会返回 `FT_INVALID`。
 - `TransferQueue.download` 的续签函数可返回 `S3Transfer.Target.presigned(newUrl, fileId)`。只在明确过期时续签一次，续签可更换主机和路径，禁止从 HTTPS 降级为 HTTP。托管任务通过 `ManagedTask.download` 创建，暂停或本轮退出后调用 `job.renew(freshTarget)` 并重新启动。恢复时保持相同文件标识、目录、scope、任务 ID、分段大小和下载文件名。
 - 已记录取消意图且本轮退出后，可调用 `S3Transfer.cleanupByUrl(fileId, options)` 清理临时文件。清理不联网，重启后也无需获取新链接。托管任务的取消方法会自动执行清理。
-- 该授权只允许分段下载。上传、上传核实、整对象 put 和 get 仍使用密钥授权。
+- 该 GET 授权只允许分段下载。分片上传、上传核实、整对象 put 和 get 仍使用密钥授权。
 
 ### 进度与断点
 
 `S3Transfer.Listener` 接收 `Progress`，通过队列时读取 `TransferQueue.Sample.progress`。持续传输中有字节变化时约每 200 毫秒更新一次。起点、分片确认和任务完成另行回调，快速请求可能在第一次定时更新前结束。等待分片期间若字节数没有变化，约每秒补报一次原值。
 
 - 界面按 `transferredBytes / totalBytes` 显示累计进度。该值已经包含确认和在途部分，重试时可能回退。队列按实时读数估算速度和剩余秒数。
-- `confirmedBytes` 表示回执已持久化的字节数。只有 `completed` 为真，才能确认上传已合并或下载已发布。请在回调线程快速返回，在主线程更新界面。
+- `confirmedBytes` 表示分片回执已持久化的字节数，预签名 PUT 直传在成功响应后一次性确认。只有 `completed` 为真，才能确认上传已合并或下载已发布。请在回调线程快速返回，在主线程更新界面。
 
 旧接口 `TransferQueue.recoverable` 只查找已入库且可继续的分片任务，`TransferQueue` 的等待项随进程退出而消失。需要恢复等待项时使用下文的 `ManagedTask`。通过 `AndroidSource` 接管已授权的完整只读文件，等 Future 完成再关闭。当前明确拒绝管道及容器子区间，不会自动复制文件。真实提供者的授权与撤权验证留到 P1。
 
@@ -91,7 +112,7 @@ Future<S3Transfer.Progress> upload = queue.upload(target, fd, plan, renew, sampl
 
 ### 全局并发与持久化任务
 
-同一进程内的分片上传、分段下载共用调度器，覆盖 `ManagedTask`、`TransferQueue` 和直接调用的 `S3Transfer.upload`、`S3Transfer.download`。默认最多同时执行 2 个文件，每个文件最多 2 片，同时分配的分片请求名额最多 2 个。空闲时调用 `S3Transfer.configure()` 可恢复默认值。实例未释放时修改返回 `FT_BUSY`，参数越界返回 `FT_INVALID`。
+同一进程内的分片上传、分段下载和预签名 PUT 直传共用调度器，覆盖 `ManagedTask`、`TransferQueue` 和直接调用的 `S3Transfer.upload`、`S3Transfer.download`。默认最多同时执行 2 个文件，每个文件最多 2 片，同时分配的分片请求名额最多 2 个。空闲时调用 `S3Transfer.configure()` 可恢复默认值。实例未释放时修改返回 `FT_BUSY`，参数越界返回 `FT_INVALID`。
 
 ```java
 // 最多 5 个文件，每个文件最多 3 片，共 10 个分片请求名额。

@@ -1,6 +1,6 @@
 # AWSFT iOS 原生 SDK
 
-`AWSFTTransfer` 用 Objective-C++ 封装共享 C ABI。应用提供临时凭证或预签名下载地址、文件授权和任务标识，SDK 在应用的私有目录维护独立 SQLite 任务库。无需打开宿主数据库。
+`AWSFTTransfer` 用 Objective-C++ 封装共享 C ABI。应用提供临时凭证或预签名地址、文件授权和任务标识。需要断点恢复的任务使用应用私有目录中的独立 SQLite 任务库。无需打开宿主数据库。
 
 ## 在 Xcode 中直接编译
 
@@ -19,6 +19,28 @@
 - [Vendor](Vendor/) 随仓提供 AWS CRT 与 SQLite 的私有静态依赖、头文件、[版本与校验值](Vendor/manifest.json)和[许可声明](Vendor/THIRD-PARTY-NOTICES.txt)。这两个 arm64 切片必须随仓保留，分别用于 iOS 和 iOS Simulator。标准 Xcode 构建不读取 `.work`，没有 Run Script 阶段。
 - ⌘B 生成当前目标平台的单个 framework。若需同时交付两个切片，保留原有的可选打包命令 `bash scripts/build-ios.sh`，生成 `.work/ios/AWSFT.xcframework`。该命令从锁定源码独立构建，需要 CMake 3.22+、Ninja、Python 3 和 Xcode。宿主选择 **Embed & Sign**，使用 `#import <AWSFT/AWSFTTransfer.h>` 或 Swift 的 `import AWSFT`。
 - 仅更新第三方依赖时才需要重建 Vendor。在仓库根目录依次运行 `bash scripts/fetch-harmony-crt.sh`、`bash scripts/prepare-harmony-sqlite.sh`、`python3 -B scripts/prepare-ios-vendor.py`。用 `python3 -B scripts/prepare-ios-vendor.py --check` 离线核对当前依赖。更新后复测 Debug 与 Release。
+
+## 预签名 PUT 上传
+
+0.5.0 起可以直接使用服务端签发的完整 PUT URL，在工作线程上以单个请求发送一个可读、长度已知的普通文件。链接保留原始编码。服务端签名时如果要求特定请求头，按原值传入 `headers`。不要记录链接和请求头。SDK 从文件描述符流式读取，支持空文件，传输期间不得修改文件。
+
+```objective-c
+// fileURL 是已获得访问授权的本地文件，signedURL 是服务端提供的 PUT 地址字符串。
+NSDictionary *options = @{@"directory": directory, @"scope": @"user-1", @"taskId": @"send-123"};
+NSDictionary *headers = @{@"Content-Type": @"application/pdf"}; // 若服务端无额外要求可传 nil。
+NSError *error = nil;
+NSDictionary *result = [AWSFTTransfer uploadByURL:signedURL source:fileURL headers:headers
+    options:options progress:^(NSDictionary *progress) {
+        // transferredBytes 表示已交给发送层的字节，成功后 confirmedBytes 才等于文件长度。
+    } error:&error];
+if ([result[@"completed"] boolValue]) {
+    // 宿主保存业务结果。此接口没有待确认记录，无须调用 acknowledge。
+}
+```
+
+单次 PUT 与分片任务共用上传预算，每个文件占一个请求名额。上例会自动获得并释放名额。需要显式排队或取消时，使用 `schedule:error:` 调用 `claimUrlUpload`，提供上述 `options` 和去掉查询串的 `url`。用返回的 `ticket` 执行 `enqueue` 和 `whenReady:completion:`，获准后将 `ticket` 加入上传的 `options`。排队时可 `withdraw`，获准后可调用 `cancelUrlUpload` 请求取消。等待或执行退出后均须 `release` 票据。
+
+不支持断点或自动重试。出现 `FT_CANCELED` 或丢失响应时，对象可能已经写入。宿主应先核实远端结果，再决定是否重新签发 URL 并完整上传。
 
 ## 预签名 GET 下载
 

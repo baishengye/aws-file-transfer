@@ -1,6 +1,6 @@
 # 原生多文件调度与重启恢复
 
-0.4.0 的 Android、HarmonyOS、iOS SDK 共用一份 C++ 调度逻辑和 SQLite 待办表。独立应用直接链接对应的 AAR、HAR 或 XCFramework 即可使用全部功能。调度器随 SDK 加载，应用无需安装 React Native 或提供业务数据库。
+0.5.0 的 Android、HarmonyOS、iOS SDK 共用一份 C++ 调度逻辑和 SQLite 待办表。独立应用直接链接对应的 AAR、HAR 或 XCFramework 即可使用全部功能。[单次 PUT](presigned-upload.md) 使用相同的进程内名额，不写入待办表或断点表。调度器随 SDK 加载，应用无需安装 React Native 或提供业务数据库。
 
 ## 选择入口
 

@@ -23,14 +23,14 @@ extern "C" {
 #endif
 
 /**
- * @brief 仅授权下载的完整预签名 GET 地址。URL 只在本次执行期间借用，禁止持久化。
+ * @brief 一次操作的完整预签名 GET 或 PUT 地址。URL 只在本次执行期间借用，禁止持久化。
  * 续签后须提供相同的资源标识。客户端不解码、拼接或重新签名路径与查询参数。
  */
 typedef struct {
     uint32_t struct_size;            /**< 设为 sizeof(ft_presigned_target)。 */
     uint32_t abi_version;            /**< 设为 FT_ABI_VERSION。 */
-    const char *url;                 /**< 完整 HTTP 或 HTTPS GET 地址，最多 32768 字节，须已编码。 */
-    const char *resource_id;         /**< 非敏感业务文件标识，1 到 1024 字节，不可使用 URL。 */
+    const char *url;                 /**< 完整 HTTP 或 HTTPS 地址，最多 32768 字节，须已编码。 */
+    const char *resource_id;         /**< 下载的非敏感业务文件标识，PUT 忽略。1 到 1024 字节，不可使用 URL。 */
     const char *system_ca_directory; /**< HTTPS 同 ft_s3_target，iOS 固定传 "/"。 */
 } ft_presigned_target;
 
@@ -43,6 +43,7 @@ typedef struct {
 
 /** @brief 分片传输专用状态码。 */
 enum {
+    FT_CANCELED = 15, /**< 单次 PUT 已取消，远端可能已收到请求。 */
     FT_UNCERTAIN = 12  /**< 远端合并结果无法确认。请先核实对象，禁止盲目重建或再次合并。 */
 };
 
@@ -82,6 +83,34 @@ typedef struct {
  *       请快速返回，禁止跨 C 边界抛异常。函数返回后不会再回调。
  */
 typedef void (*ft_progress_callback)(const ft_transfer_progress *progress, void *user_data);
+
+/** @brief 以去掉查询串的 URL 申请单次上传实例，入队、就绪和释放沿用全局调度器。
+ * @param options 使用目录、scope、task_id，单次上传只占一个请求名额。
+ * @param url 已编码的 HTTP(S) 地址，建议只传协议、主机和完整路径。
+ * @param ticket 成功返回本进程内的实例编号。使用后调用 ft_scheduler_release。
+ */
+FT_PUBLIC ft_status ft_scheduler_claim_url_upload(const ft_transfer_options *options, const char *url, uint64_t *ticket);
+
+/** @brief 请求取消已获准的单次上传。排队中应使用 ft_scheduler_withdraw。
+ * @param ticket 此次上传的实例编号。FT_OK 表示已接受请求，最终结果以执行返回值为准。
+ */
+FT_PUBLIC ft_status ft_scheduler_cancel_url_upload(uint64_t ticket);
+
+/**
+ * @brief 使用完整预签名 PUT 地址流式发送一个文件。仅一次请求，不重试、不记录断点。
+ * @param target 已编码的 URL 和系统 CA。无需 STS，忽略 resource_id。
+ * @param fd 借用的可读普通文件描述符。长度已知，可为空，执行中禁止改写。
+ * @param headers 交替排列的请求头名和值。0 项可传 NULL。禁止重复和覆盖 Host、Content-Length 等协议头。
+ * @param header_count 字符串数量，必须为偶数，最多 64 个。名称 1 到 128 字节，值 1 到 8192 个可打印 ASCII 字节。
+ * @param options 任务身份及可选调度票据。每次占一个名额，忽略分片大小。max_parts 必须为零。
+ * @param callback 可选的工作线程进度回调。只有成功后才更新 confirmed_bytes。
+ * @param user_data 回调上下文，在函数返回前保持有效。
+ * @param out 成功时返回最终进度。无 ETag 时为空字符串。
+ * @warning 取消或丢失响应并不能证明远端未写入。再次上传前由业务方核对结果。
+ */
+FT_PUBLIC ft_status ft_s3_upload_url_fd_observed(const ft_presigned_target *target, int fd,
+    const char *const *headers, uint32_t header_count, const ft_transfer_options *options,
+    ft_progress_callback callback, void *user_data, ft_transfer_progress *out);
 
 /**
  * @brief 对同一个源文件创建或恢复分片上传。每次运行分块计算源文件身份。
