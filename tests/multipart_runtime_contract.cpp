@@ -34,7 +34,9 @@
 namespace {
 using std::string;
 constexpr size_t MiB = 1024 * 1024, total = 13 * MiB, unit = 5 * MiB;
-constexpr char session[] = "upload-A", object[] = "remote/object", destination[] = "finished.bin";
+constexpr char object[] = "remote/object", destination[] = "finished.bin";
+// 并发测试中每个文件使用独立进程、工作目录与会话，两个进程共用同一任务库。
+string session = "upload-A";
 constexpr char path[] = "/fixture-bucket/docs/data%20%2B%25";
 // 核实请求只拿到不透明的版本号，不能根据源文件摘要猜测远端内容。
 constexpr char verifiedTag[] = "\"opaque-version-3\"";
@@ -121,6 +123,7 @@ struct {
     bool loseReply = false;
     bool expireBeforeComplete = false;
     bool holdUpload = false;
+    bool failSecondPart = false;
     bool verifying = false;
     bool changeLastHead = false;
     bool changeLastSize = false;
@@ -160,8 +163,9 @@ public:
         if (calls.live) calls.live->transfer(n, transferred);
         checkSession(id);
         CHECK(n >= 1 && n <= 3 && data.size() == (n == 3 ? 3 * MiB : unit));
-        if (calls.holdUpload) {
-            // 在首片请求期间阻塞，让另一个进程尝试接管同一个任务。
+        if (calls.failSecondPart && n == 2) throw ft::mp::Failure{FT_S3_FAILED};
+        if (calls.holdUpload && n == 1) {
+            // 等待测试进程核实首片重叠或同任务的重复接管被拒绝。
             CHECK(std::puts("sending") >= 0 && std::fflush(stdout) == 0);
             CHECK(std::getchar() == 'x');
         }
@@ -263,7 +267,7 @@ ObjectReply requestObject(const ft_s3_target&, bool, const string&, const string
 namespace mp {
 std::unique_ptr<Transport> connect(const ft_s3_target&, const string& encoded) {
     ++calls.connections;
-    CHECK(encoded == path);
+    CHECK(encoded == (session == "upload-B" ? "/fixture-bucket/docs/other" : path));
     return std::make_unique<Remote>();
 }
 
@@ -696,6 +700,38 @@ int main(int argc, char** argv) {
         observedTransfer(action, target, fd, opt, out);
     } else if (action.rfind("verify-", 0) == 0) {
         verifyUpload(action, target, fd, opt, out);
+    } else if (action.rfind("pair-", 0) == 0) {
+        CHECK(action == "pair-a" || action == "pair-b" || action == "pair-fail" || action == "pair-retry");
+        if (action != "pair-a") {
+            opt.task_id = "task-B";
+            target.object_key = "docs/other";
+            session = "upload-B";
+        }
+        const bool retry = action == "pair-retry";
+        if (!retry) {
+            // 同步起跑，两个进程均进入首片发送后才放行，不能用先后完成冒充并发。
+            CHECK(std::puts("ready") >= 0 && std::fflush(stdout) == 0);
+            CHECK(std::getchar() == 'x');
+            calls.holdUpload = true;
+        }
+        calls.failSecondPart = action == "pair-fail";
+        std::vector<ft_transfer_progress> events;
+        auto record = [](const ft_transfer_progress* p, void* data) {
+            static_cast<std::vector<ft_transfer_progress>*>(data)->push_back(*p);
+        };
+        EXPECT(ft_s3_upload_fd_observed(&target, fd, &opt, record, &events, &out),
+               calls.failSecondPart ? FT_S3_FAILED : FT_OK);
+        CHECK(calls.creates == (retry ? 0 : 1));
+        CHECK(!events.empty() && events.front().confirmed_bytes == (retry ? unit : 0));
+        CHECK(events.back().confirmed_bytes == (calls.failSecondPart ? unit : total));
+        CHECK(events.back().completed == !calls.failSecondPart);
+        if (calls.failSecondPart) {
+            CHECK(calls.sent == first && !calls.completes && !exists(object));
+        } else {
+            const std::vector<uint32_t> all{1, 2, 3};
+            CHECK(calls.sent == (retry ? lastTwo : all) && calls.completes == 1);
+            progress(out, retry ? 2 : 3, retry ? 1 : 0, total);
+        }
     } else if (action == "upload-busy") {
         EXPECT(upload(), FT_BUSY);
         EXPECT(ft_s3_verify_upload_fd(&target, fd, &opt, &out), FT_BUSY);

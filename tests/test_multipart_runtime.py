@@ -1,5 +1,5 @@
 """用独立进程和隔离的本地对象目录验证分片传输 C 接口。"""
-from contextlib import closing
+from contextlib import closing, ExitStack
 import os
 from pathlib import Path
 import select
@@ -155,6 +155,60 @@ class MultipartRuntimeTests(unittest.TestCase):
         self.assertFalse(self.object.exists())
         self.invoke("upload-resume")
         self.assertEqual(self.object.read_bytes(), self.data)
+
+    def parallel_uploads(self, fail_second):
+        # 每个工作目录模拟一个独立的源文件和对象键。只有私有目录、scope 和 SQLite 库共享。
+        other = self.folder / "other"
+        (other / "remote").mkdir(parents=True)
+        second = self.data[::-1]
+        (other / "source").write_bytes(second)
+        clients = [(self.folder, "pair-a"), (other, "pair-fail" if fail_second else "pair-b")]
+        with ExitStack() as stack:
+            procs = []
+            for folder, action in clients:
+                proc = stack.enter_context(subprocess.Popen(
+                    [str(self.exe), action, str(self.tasks)], cwd=folder,
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+                stack.callback(proc.kill)
+                procs.append(proc)
+            # 任一任务先结束或等不到另一个任务进入传输，均计为失败。
+            for marker in (b"ready\n", b"sending\n"):
+                for proc in procs:
+                    self.assertTrue(select.select([proc.stdout], [], [], 15)[0])
+                    self.assertEqual(proc.stdout.readline(), marker)
+                if marker == b"sending\n":
+                    self.assertEqual(len(list(self.tasks.glob(".ft-*.lock"))), 2)
+                for proc in procs:
+                    proc.stdin.write(b"x")
+                    proc.stdin.flush()
+            for proc in procs:
+                self.assertEqual(proc.wait(timeout=25), 0)
+
+        database, = self.tasks.glob("*/file-transfer.db")
+
+        def rows():
+            with closing(sqlite3.connect(str(database))) as db:
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+                return db.execute("SELECT task_id, confirmed_bytes, pending_ack, upload_id "
+                                  "FROM transfer_tasks ORDER BY task_id").fetchall()
+
+        done_a = ("task-A", len(self.data), 1, "")
+        done_b = ("task-B", len(second), 1, "")
+        if fail_second:
+            self.assertEqual(rows(), [done_a, ("task-B", 5 * MIB, 0, "upload-B")])
+            self.assertFalse((other / "remote/object").exists())
+            # B 仅补传第 2、3 片，A 的成功结果仍待业务方确认。
+            subprocess.run([str(self.exe), "pair-retry", str(self.tasks)], cwd=other, timeout=25, check=True)
+        self.assertEqual(rows(), [done_a, done_b])
+        self.assertEqual(self.object.read_bytes(), self.data)
+        self.assertEqual((other / "remote/object").read_bytes(), second)
+        self.assertFalse(list(self.tasks.glob(".ft-*.lock")))
+
+    def test_parallel_uploads_share_fresh_scope_and_keep_files_separate(self):
+        self.parallel_uploads(False)
+
+    def test_parallel_uploads_one_failure_only_restarts_affected_file(self):
+        self.parallel_uploads(True)
 
     def test_second_process_cannot_take_over_a_running_task(self):
         with subprocess.Popen([str(self.exe), "upload-hold", str(self.tasks)], cwd=self.folder,

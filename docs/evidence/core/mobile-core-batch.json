@@ -1,0 +1,378 @@
+{
+  "schema": 1,
+  "date": "2026-12-31",
+  "test": "mobile-shared-core-multipart-batch",
+  "nativeRevision": "933e2c8",
+  "host": "macOS arm64",
+  "server": "RustFS 1.1.0",
+  "environment": "loopback, no mobile devices, native core only",
+  "sameEndpoint": true,
+  "sameBucket": true,
+  "sameScope": true,
+  "freshDirectoryPerCase": true,
+  "fileBytes": [
+    6291487,
+    6291518,
+    6291549,
+    6291580,
+    6291611,
+    6291642,
+    6291673,
+    6291704,
+    6291735,
+    6291766
+  ],
+  "partBytes": 5242880,
+  "connectionsBytesPerSecond": 4194304,
+  "overlapDefinition": "Accumulated time in milliseconds with simultaneous UploadPart body streams for different object keys at the local relay.",
+  "cases": [
+    {
+      "partConcurrency": 1,
+      "peakFiles": 2,
+      "peakPutBodies": 2,
+      "overlapMs": 10303,
+      "filesWithLiveUpdates": 10,
+      "matchedBySignedGet": 10,
+      "pending": 10,
+      "pendingAfterAck": 0,
+      "deleteVerifiedByHead404": 10,
+      "fileEvents": [
+        {
+          "file": 0,
+          "worker": 0,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291487
+        },
+        {
+          "file": 1,
+          "worker": 1,
+          "status": 0,
+          "verified": 1,
+          "events": 12,
+          "live": 8,
+          "peak": 1,
+          "bytes": 6291518
+        },
+        {
+          "file": 2,
+          "worker": 1,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291549
+        },
+        {
+          "file": 3,
+          "worker": 0,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291580
+        },
+        {
+          "file": 4,
+          "worker": 1,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291611
+        },
+        {
+          "file": 5,
+          "worker": 0,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291642
+        },
+        {
+          "file": 6,
+          "worker": 0,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291673
+        },
+        {
+          "file": 7,
+          "worker": 1,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291704
+        },
+        {
+          "file": 8,
+          "worker": 0,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291735
+        },
+        {
+          "file": 9,
+          "worker": 1,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291766
+        }
+      ]
+    },
+    {
+      "partConcurrency": 1,
+      "peakFiles": 2,
+      "peakPutBodies": 2,
+      "overlapMs": 9865,
+      "filesWithLiveUpdates": 10,
+      "matchedBySignedGet": 10,
+      "pending": 10,
+      "pendingAfterAck": 0,
+      "deleteVerifiedByHead404": 10,
+      "fileEvents": [
+        {
+          "file": 0,
+          "worker": 0,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291487
+        },
+        {
+          "file": 1,
+          "worker": 1,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291518
+        },
+        {
+          "file": 2,
+          "worker": 1,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291549
+        },
+        {
+          "file": 3,
+          "worker": 0,
+          "status": 8,
+          "verified": 1,
+          "events": 10,
+          "live": 8,
+          "peak": 0,
+          "bytes": 0
+        },
+        {
+          "file": 4,
+          "worker": 0,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291611
+        },
+        {
+          "file": 5,
+          "worker": 1,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291642
+        },
+        {
+          "file": 6,
+          "worker": 0,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291673
+        },
+        {
+          "file": 7,
+          "worker": 1,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291704
+        },
+        {
+          "file": 8,
+          "worker": 0,
+          "status": 0,
+          "verified": 1,
+          "events": 13,
+          "live": 9,
+          "peak": 1,
+          "bytes": 6291735
+        },
+        {
+          "file": 9,
+          "worker": 1,
+          "status": 0,
+          "verified": 1,
+          "events": 12,
+          "live": 8,
+          "peak": 1,
+          "bytes": 6291766
+        }
+      ],
+      "injectedFailure": {
+        "index": 3,
+        "part": 2,
+        "status": 403,
+        "othersCompletedBeforeRetry": 9,
+        "reusedParts": 1,
+        "newParts": 1,
+        "recovered": true
+      }
+    },
+    {
+      "partConcurrency": 2,
+      "peakFiles": 2,
+      "peakPutBodies": 4,
+      "overlapMs": 8681,
+      "filesWithLiveUpdates": 10,
+      "matchedBySignedGet": 10,
+      "pending": 10,
+      "pendingAfterAck": 0,
+      "deleteVerifiedByHead404": 10,
+      "fileEvents": [
+        {
+          "file": 0,
+          "worker": 0,
+          "status": 0,
+          "verified": 1,
+          "events": 11,
+          "live": 7,
+          "peak": 2,
+          "bytes": 6291487
+        },
+        {
+          "file": 1,
+          "worker": 1,
+          "status": 0,
+          "verified": 1,
+          "events": 11,
+          "live": 7,
+          "peak": 2,
+          "bytes": 6291518
+        },
+        {
+          "file": 2,
+          "worker": 0,
+          "status": 0,
+          "verified": 1,
+          "events": 12,
+          "live": 8,
+          "peak": 2,
+          "bytes": 6291549
+        },
+        {
+          "file": 3,
+          "worker": 1,
+          "status": 0,
+          "verified": 1,
+          "events": 12,
+          "live": 8,
+          "peak": 2,
+          "bytes": 6291580
+        },
+        {
+          "file": 4,
+          "worker": 0,
+          "status": 0,
+          "verified": 1,
+          "events": 12,
+          "live": 8,
+          "peak": 2,
+          "bytes": 6291611
+        },
+        {
+          "file": 5,
+          "worker": 1,
+          "status": 0,
+          "verified": 1,
+          "events": 12,
+          "live": 8,
+          "peak": 2,
+          "bytes": 6291642
+        },
+        {
+          "file": 6,
+          "worker": 0,
+          "status": 0,
+          "verified": 1,
+          "events": 12,
+          "live": 8,
+          "peak": 2,
+          "bytes": 6291673
+        },
+        {
+          "file": 7,
+          "worker": 1,
+          "status": 0,
+          "verified": 1,
+          "events": 12,
+          "live": 8,
+          "peak": 2,
+          "bytes": 6291704
+        },
+        {
+          "file": 8,
+          "worker": 0,
+          "status": 0,
+          "verified": 1,
+          "events": 12,
+          "live": 8,
+          "peak": 2,
+          "bytes": 6291735
+        },
+        {
+          "file": 9,
+          "worker": 1,
+          "status": 0,
+          "verified": 1,
+          "events": 12,
+          "live": 8,
+          "peak": 2,
+          "bytes": 6291766
+        }
+      ]
+    }
+  ]
+}
