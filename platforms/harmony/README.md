@@ -8,8 +8,10 @@
 
 | 命令 | 产物 | 适用范围 |
 | --- | --- | --- |
-| `bash scripts/build-harmony-har.sh` | `.work/harmony-sdk/transfer.har` | 默认包，仅允许 HTTPS。ArkTS 从系统获取 CA 目录，无法获取时拒绝请求 |
-| `bash scripts/build-harmony-har.sh --probe` | `.work/harmony-sdk-test/transfer.har` | 仅供诊断 HAP 使用，额外允许访问 `http://127.0.0.1:端口` |
+| `bash scripts/build-harmony-har.sh` | `.work/harmony-sdk/transfer.har` | 正式包，支持显式指定 HTTPS 或 HTTP 端点 |
+| `bash scripts/build-harmony-har.sh --probe` | `.work/harmony-sdk-test/transfer.har` | 诊断 HAP 专用，使用相同的端点规则，另行构建独立诊断库 |
+
+`endpoint` 可使用 `https://storage.example.com` 或 `http://192.168.1.10:9000`，只包含协议、主机和可选端口。HTTPS 使用系统 CA 目录，目录不可用或证书校验失败时请求失败，不会自动改用 HTTP。HTTP 跳过 CA 目录读取，以明文传输文件和临时会话令牌，建议仅用于受信任的隔离网络。续签时必须保持原端点不变。
 
 构建脚本检查入口、类型声明和原生导出，逐字节核对包内 `libftcore.so` 与 `libfts3.so`，并输出 HAR 的 SHA-256。宿主将默认包作为本地 OHPM 依赖引入，勿分发诊断包。
 
@@ -17,7 +19,7 @@
 
 ## ArkTS 小对象读写
 
-单个对象上限为 **8 MiB**。宿主提供 [S3Target](transfer/src/main/cpp/types/libfts3/Index.d.ts)，包含 `endpoint`、`region`、`bucket`、`objectKey`、临时凭证 `accessKeyId`、`secretAccessKey`、`sessionToken` 和到期时间 `expirationUnixSeconds`（Unix 秒）。端点只含协议、主机和可选端口。对象键使用未转义的 UTF-8 字符串，由 SDK 编码。不要记录凭证。
+单个对象上限为 **8 MiB**。宿主提供 [S3Target](transfer/src/main/cpp/types/libfts3/Index.d.ts)，包含 `endpoint`、`region`、`bucket`、`objectKey`、临时凭证 `accessKeyId`、`secretAccessKey`、`sessionToken` 和到期时间 `expirationUnixSeconds`（Unix 秒）。对象键使用未转义的 UTF-8 字符串，由 SDK 编码。不要记录凭证。
 
 ```ts
 import { SmallObjectTransfer, S3Target, S3Result } from 'aws-s3-file-transfer'

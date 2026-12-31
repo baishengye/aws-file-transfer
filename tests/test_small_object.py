@@ -17,22 +17,17 @@ class SmallObjectTests(unittest.TestCase):
         build = tempfile.TemporaryDirectory(prefix="small-object-", dir=work)
         cls.addClassCleanup(build.cleanup)
         cls.root = Path(build.name).resolve()
-        cls.programs = {}
-        for mode, flags in (("default", []), ("probe", ["-DFT_PROBE_LOOPBACK"])):
-            exe = cls.root / mode
-            subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", *flags,
-                            "-I", str(ROOT / "include"), "-I", str(ROOT / "src"),
-                            str(ROOT / "tests/small_object_contract.cpp"),
-                            str(ROOT / "src/api/file_transfer_s3.cpp"), "-o", str(exe)],
-                           cwd=cls.root, check=True, env=dict(os.environ, TMPDIR=str(cls.root)), timeout=90)
-            cls.programs[mode] = exe
+        cls.exe = cls.root / "default"
+        subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra",
+                        "-I", str(ROOT / "include"), "-I", str(ROOT / "src"),
+                        str(ROOT / "tests/small_object_contract.cpp"),
+                        str(ROOT / "src/api/file_transfer_s3.cpp"), "-o", str(cls.exe)],
+                       cwd=cls.root, check=True, env=dict(os.environ, TMPDIR=str(cls.root)), timeout=90)
 
     def exercise(self, case):
-        for mode, exe in self.programs.items():
-            with self.subTest(mode=mode):
-                subprocess.run([str(exe), case], cwd=self.root, timeout=15, check=True)
+        subprocess.run([str(self.exe), case], cwd=self.root, timeout=15, check=True)
 
-    def test_https_ca_and_explicit_probe_loopback(self):
+    def test_http_endpoints_and_required_https_ca(self):
         self.exercise("endpoints")
 
     def test_invalid_abi_targets_and_credentials_make_no_request(self):

@@ -41,10 +41,9 @@ function(ft_add_s3 target)
         CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
     set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${native}/s3_exports.map")
 endfunction()
-# SDK 与诊断包使用互斥的构建目标。额外的回环 HTTP 支持仅编译进测试产物。
+# 两种 HAR 共用相同端点校验。只有诊断构建额外生成独立的测试库。
 if(FT_BUILD_PROBE)
     ft_add_s3(fts3_test)
-    target_compile_definitions(fts3_test PRIVATE FT_PROBE_LOOPBACK=1)
     add_subdirectory("${ROOT}/probes/harmony/crt" crtprobe)
 else()
     ft_add_s3(fts3_sdk)

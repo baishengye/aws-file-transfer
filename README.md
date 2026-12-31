@@ -4,7 +4,7 @@
 
 - [Android Studio SDK 工程](platforms/android/README.md) · [Android 诊断应用](examples/android-probe/README.md)
 - [iOS 原生 SDK](platforms/ios/README.md) · [Xcode 模拟器诊断应用](examples/ios-probe/README.md)
-- [0.3.0 原生多文件调度、任务控制与重启恢复](docs/native-queue.md)
+- [0.3.1 原生多文件调度、任务控制与重启恢复](docs/native-queue.md)
 - [本轮三端开发验证记录](docs/mobile-results.md)
 - [观看 HarmonyOS 真机完整回放](docs/harmony-flow.html) · 用浏览器打开，逐步查看上传、暂停、重启续传、下载、校验和清理
 - [中文 API 参考](docs/api.md)
@@ -17,6 +17,12 @@
 - [Git 仓库和发布策略](docs/repository-strategy.md)
 - [共享核心架构](aws-s3-file-transfer-架构设计.md)
 - [原始交接文档](跨平台_S3_文件传输_SDK_选型与独立项目交接.md)
+
+## 存储端点
+
+从 0.3.1 起，三端正式 SDK 的分片和整文件接口均按 `endpoint` 显式指定的协议连接，例如 `https://storage.example.com` 或 `http://192.168.1.10:9000`。桶和对象键另传，端点不带路径或末尾斜杠。无需启用诊断构建。
+
+推荐使用 HTTPS。HTTP 以明文传输文件和临时会话令牌。仅在明确接受风险的网络中使用 HTTP。HTTPS 保留证书校验，校验失败时不会降级。续签和续传应保持原始端点不变。
 
 ## 手机点击验证
 
@@ -74,7 +80,7 @@ python3 -B scripts/test-ios.py --play
 
 ## HarmonyOS 开发与验证
 
-迭代时先用离线测试检查参数、协议、SQLite 迁移与恢复。需要实际 SDK 时单独构建默认 HAR。此包只支持 HTTPS，输出到 `.work/harmony-sdk/transfer.har`。
+迭代时先用离线测试检查参数、协议、SQLite 迁移与恢复。需要实际 SDK 时单独构建默认 HAR。正式包同时支持 HTTP 和 HTTPS，输出到 `.work/harmony-sdk/transfer.har`。
 
 ```sh
 python3 -B -m unittest discover -s tests

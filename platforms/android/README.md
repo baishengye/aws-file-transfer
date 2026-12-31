@@ -18,7 +18,9 @@ Gradle 默认把 32 位和 64 位的 `libawsft.so` 打进同一个 AAR。CMake �
 ./gradlew :transfer:connectedDebugAndroidTest
 ```
 
-最后一条需要已授权的 Android 真机。默认 SDK 仅允许 HTTPS。产物位于 `transfer/build/outputs/aar/transfer-release.aar`。在仓库根目录执行 `bash scripts/build-android.sh` 还会核对 JNI 导出、依赖与测试代码隔离，并将副本放到 `.work/android/sdk/`。
+最后一条需要已授权的 Android 真机。正式 SDK 从 0.3.1 起接受显式 HTTP 和 HTTPS 端点。产物位于 `transfer/build/outputs/aar/transfer-release.aar`。在仓库根目录执行 `bash scripts/build-android.sh` 还会核对 JNI 导出、依赖与测试代码隔离，并将副本放到 `.work/android/sdk/`。
+
+`endpoint` 可填写 `http://192.168.1.10:9000` 或 `https://storage.example.com`，不带路径或末尾斜杠。HTTPS 保留系统证书校验，失败时不会自动降级。HTTP 明文传输文件与会话令牌，建议仅在受信任的隔离网络中使用。SDK 不会替宿主全局放开明文流量。
 
 | 模块目录 | 用途 |
 | --- | --- |

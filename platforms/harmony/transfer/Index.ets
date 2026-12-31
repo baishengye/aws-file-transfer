@@ -42,7 +42,7 @@ function observeAdmission(listener?: StateListener): ((queued: boolean) => void)
   return (queued: boolean): void => reportState(listener, queued ? 'queued' : 'running');
 }
 
-// 只使用系统信任的 CA 目录，调用方无法通过传输参数关闭证书校验。
+// 原生桥复制文件描述符并读取端点后，仅 HTTPS 会调用此函数。证书目录由系统提供。
 function systemCA(): string {
   try {
     if (canIUse('SystemCapability.Security.CertificateManager') &&
@@ -95,7 +95,7 @@ export class SmallObjectTransfer {
    * 包括 FT_TOO_LARGE、FT_EXPIRED、FT_FILE_ERROR 和 FT_S3_FAILED。
    */
   static put(target: S3Target, fd: number, onProgress?: (progress: SmallObjectProgress) => void): Promise<S3Result> {
-    return observeSmall(() => s3.put(target, fd, systemCA()), onProgress);
+    return observeSmall(() => s3.put(target, fd, systemCA), onProgress);
   }
 
   /**
@@ -110,7 +110,7 @@ export class SmallObjectTransfer {
    */
   static get(target: S3Target, fd: number, expectedETag: string,
     onProgress?: (progress: SmallObjectProgress) => void): Promise<S3Result> {
-    return observeSmall(() => s3.get(target, fd, expectedETag, systemCA()), onProgress);
+    return observeSmall(() => s3.get(target, fd, expectedETag, systemCA), onProgress);
   }
 }
 
@@ -137,7 +137,7 @@ export class ResumableTransfer {
   static upload(target: S3Target, fd: number, options: TransferOptions,
     onProgress?: (progress: TransferProgress) => void, onStateChange?: (state: TransferState) => void): Promise<TransferProgress> {
     if (onStateChange !== undefined && typeof onStateChange !== 'function') return Promise.reject(new Error('FT_INVALID'));
-    const pending = s3.upload(target, fd, options, systemCA(), onProgress, observeAdmission(onStateChange));
+    const pending = s3.upload(target, fd, options, systemCA, onProgress, observeAdmission(onStateChange));
     return observeResult(pending, onStateChange);
   }
 
@@ -153,7 +153,7 @@ export class ResumableTransfer {
    * FT_CONFLICT 拒绝，目标、源文件或远端对象发生变化时以 FT_CHANGED 拒绝。
    */
   static verifyUpload(target: S3Target, fd: number, options: TransferOptions): Promise<TransferProgress> {
-    return s3.verifyUpload(target, fd, options, systemCA());
+    return s3.verifyUpload(target, fd, options, systemCA);
   }
 
   /**
@@ -170,7 +170,7 @@ export class ResumableTransfer {
   static download(target: S3Target, destination: string, options: TransferOptions,
     onProgress?: (progress: TransferProgress) => void, onStateChange?: (state: TransferState) => void): Promise<TransferProgress> {
     if (onStateChange !== undefined && typeof onStateChange !== 'function') return Promise.reject(new Error('FT_INVALID'));
-    const pending = s3.download(target, destination, options, systemCA(), onProgress, observeAdmission(onStateChange));
+    const pending = s3.download(target, destination, options, systemCA, onProgress, observeAdmission(onStateChange));
     return observeResult(pending, onStateChange);
   }
 
@@ -183,7 +183,7 @@ export class ResumableTransfer {
    * 目标绑定或临时文件身份变化时以 FT_CHANGED 拒绝。若以 FT_BUSY 拒绝，应等待原传输结束后重试。
    */
   static cleanup(target: S3Target, options: TransferOptions): Promise<void> {
-    return s3.cleanup(target, options, systemCA());
+    return s3.cleanup(target, options, systemCA);
   }
 }
 

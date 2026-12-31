@@ -1,5 +1,5 @@
-// 仅链接进诊断 APK 的 debug 变体。默认 SDK 严禁带入测试账号和本机 HTTP 入口。
-#ifndef FT_PROBE_LOOPBACK
+// 仅链接进诊断 APK 的 debug 变体。正式 SDK 不包含测试账号和本机授权入口。
+#ifndef FT_PLAY_DIAGNOSTIC
 #error Android fixture is only available to the loopback test build
 #endif
 #include <jni.h>

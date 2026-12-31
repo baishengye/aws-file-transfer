@@ -9,6 +9,7 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace ft::schedule {
@@ -33,8 +34,10 @@ std::string origin(std::string endpoint) {
         endpoint.find_first_not_of("0123456789", colon + 1) == std::string::npos) {
         auto first = endpoint.find_first_not_of('0', colon + 1);
         if (first != std::string::npos) endpoint.erase(colon + 1, first - colon - 1);
-        if (endpoint.compare(colon, std::string::npos, ":443") == 0 &&
-            endpoint.compare(0, 8, "https://") == 0) endpoint.resize(colon);
+        // 两个协议的默认端口不同。保留协议本身，避免把 HTTP 和 HTTPS 混为同一端点。
+        const auto port = std::string_view(endpoint).substr(colon + 1);
+        if ((port == "443" && endpoint.compare(0, 8, "https://") == 0) ||
+            (port == "80" && endpoint.compare(0, 7, "http://") == 0)) endpoint.resize(colon);
     }
     return endpoint;
 }

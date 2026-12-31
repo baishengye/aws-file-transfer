@@ -1,4 +1,4 @@
-# 将任务库和 S3 库打入 HAR，分别核验默认版和诊断版的依赖及端点限制。
+# 将任务库和 S3 库打入 HAR，分别核验默认版和诊断版的版本、依赖及测试代码隔离。
 """Stage isolated Hvigor inputs. The test library must never enter the SDK project."""
 import argparse
 import hashlib
@@ -41,7 +41,7 @@ def populate(project, probe):
 
 
 def verify(archive, version, native, probe):
-    """核对入口、类型声明、版本和原生库内容，检查测试标记与构建模式一致。"""
+    """核对入口、类型声明、版本和原生库内容，两种包均不得嵌入诊断库或固定测试目标。"""
     with tarfile.open(archive, "r:gz") as har:
         def read(name):
             entries = [m for m in har.getmembers() if m.name == "package/" + name]
@@ -50,7 +50,7 @@ def verify(archive, version, native, probe):
             return har.extractfile(entries[0]).read()
 
         read("Index.ets")
-        if json.loads(read("oh-package.json5"))["version"] != version:
+        if version.endswith("-probe") != probe or json.loads(read("oh-package.json5"))["version"] != version:
             raise ValueError("Wrong HAR profile")
         expected = {"package/libs/arm64-v8a/" + lib + ".so" for lib in native}
         if {m.name for m in har.getmembers() if m.name.endswith(".so")} != expected:
@@ -60,10 +60,10 @@ def verify(archive, version, native, probe):
             data = read("libs/arm64-v8a/" + name + ".so")
             if data != source.read_bytes() or not data.startswith(b"\x7fELF"):
                 raise ValueError("Wrong native library " + name)
-            if b"ft-local-test" in data or b"ft-harmony-test" in data or b"play.min.io" in data:
+            # 诊断目标由独立 HAP 提供。协议支持由端点测试检查，不从二进制的 URL 字面量推断。
+            if any(marker in data for marker in (b"ft-local-test", b"ft-harmony-test", b"play.min.io",
+                                                 b"http://127.0.0.1:19640", b"http://127.0.0.1:19641")):
                 raise ValueError("Fixture data in HAR")
-            if name == "libfts3" and (b"http://127.0.0.1:" in data) != probe:
-                raise ValueError("Incorrect endpoint policy")
 
 
 def build(project, out, probe):

@@ -1,6 +1,6 @@
 /** 本次调用使用的存储目标及临时授权。凭证应仅存于内存，避免记录或序列化整个对象。 */
 export interface S3Target {
-  /** HTTPS 服务端点，仅含协议、主机及可选端口。诊断包另允许指定端口的本机回环 HTTP。 */
+  /** 仅含协议、主机及可选端口的 HTTPS 或 HTTP 地址。HTTP 明文传输，请优先使用 HTTPS。 */
   readonly endpoint: string;
   /** 用于 SigV4 签名的存储区域。 */
   readonly region: string;
@@ -92,30 +92,30 @@ export interface TransferProgressEvent {
  * 异步上传最多 8 MiB 的普通文件。原生桥复制描述符，原描述符由调用方关闭。
  * @param target 目标对象和临时写入凭证。
  * @param fd 可读且支持按偏移读取的文件描述符。
- * @param caDirectory 由 ArkTS 包装层取得的系统 CA 目录绝对路径。
+ * @param caDirectory 系统 CA 目录读取函数或绝对路径，仅 HTTPS 使用。
  * @returns Promise 返回传输结果。凭证已过期时以 FT_EXPIRED 拒绝，文件过大时以 FT_TOO_LARGE 拒绝。
  */
-export const put: (target: S3Target, fd: number, caDirectory: string) => Promise<S3Result>;
+export const put: (target: S3Target, fd: number, caDirectory: string | (() => string)) => Promise<S3Result>;
 /**
  * 异步下载最多 8 MiB 的对象。原描述符由调用方关闭，临时文件仅在成功后发布。
  * @param target 目标对象和临时读取凭证。
  * @param fd 新建私有空文件的可写描述符，禁止追加模式及多个硬链接。
  * @param expectedETag 含双引号的预期 ETag，用于 If-Match。
- * @param caDirectory 由 ArkTS 包装层取得的系统 CA 目录绝对路径。
+ * @param caDirectory 系统 CA 目录读取函数或绝对路径，仅 HTTPS 使用。
  * @returns Promise 返回传输结果。版本不符时以 FT_CHANGED 拒绝，文件不可写时以 FT_FILE_ERROR 拒绝。
  */
-export const get: (target: S3Target, fd: number, expectedETag: string, caDirectory: string) => Promise<S3Result>;
+export const get: (target: S3Target, fd: number, expectedETag: string, caDirectory: string | (() => string)) => Promise<S3Result>;
 /**
  * 创建或继续分片上传。调用方负责关闭原描述符。
  * @param target 目标对象与临时凭证。
  * @param fd 支持按偏移读取的普通文件描述符。
  * @param options 本次传输的任务标识和调度参数。
- * @param caDirectory ArkTS 包装层取得的系统 CA 目录绝对路径。
+ * @param caDirectory 系统 CA 目录读取函数或绝对路径，仅 HTTPS 使用。
  * @param onProgress 可选进度回调。片内有进展时约每 200 毫秒通知一次，分片确认及任务成功时另行通知。
  * @param onAdmission 调度通知。true 表示实际等待，false 表示已获准。
  * @returns Promise 返回进度。合并结果无法确认时以 FT_UNCERTAIN 拒绝。
  */
-export const upload: (target: S3Target, fd: number, options: TransferOptions, caDirectory: string,
+export const upload: (target: S3Target, fd: number, options: TransferOptions, caDirectory: string | (() => string),
   onProgress?: (progress: TransferProgress) => void, onAdmission?: (queued: boolean) => void) => Promise<TransferProgress>;
 /**
  * 核实合并结果未知的上传，只用 HEAD 和逐段条件 GET 读取对象，不重发合并请求。
@@ -123,30 +123,30 @@ export const upload: (target: S3Target, fd: number, options: TransferOptions, ca
  * @param target 原存储目标和具备对象读取权限的临时凭证。
  * @param fd 上传时使用的源文件描述符，须支持按偏移读取。原生桥复制 fd，宿主关闭原描述符并保持源文件内容不变。
  * @param options 原任务标识和分片大小。核对完整对象，不受 maxParts 限制。
- * @param caDirectory ArkTS 包装层取得的系统 CA 目录绝对路径。
+ * @param caDirectory 系统 CA 目录读取函数或绝对路径，仅 HTTPS 使用。
  * @returns 全部内容一致时将任务标记成功并返回进度。阶段不符时以 FT_CONFLICT 拒绝，内容变化时以 FT_CHANGED 拒绝。
  */
-export const verifyUpload: (target: S3Target, fd: number, options: TransferOptions, caDirectory: string) => Promise<TransferProgress>;
+export const verifyUpload: (target: S3Target, fd: number, options: TransferOptions, caDirectory: string | (() => string)) => Promise<TransferProgress>;
 /**
  * 创建或继续分段下载。
  * @param target 目标对象与临时凭证。
  * @param destination 应用私有目录下尚不存在的单个文件名。
  * @param options 本次传输的任务标识和调度参数。
- * @param caDirectory ArkTS 包装层取得的系统 CA 目录绝对路径。
+ * @param caDirectory 系统 CA 目录读取函数或绝对路径，仅 HTTPS 使用。
  * @param onProgress 可选进度回调。片内有进展时约每 200 毫秒通知一次，分片确认及任务成功时另行通知。
  * @param onAdmission 调度通知。true 表示实际等待，false 表示已获准。
  * @returns Promise 返回进度。参数不合法时以 FT_INVALID 拒绝。
  */
-export const download: (target: S3Target, destination: string, options: TransferOptions, caDirectory: string,
+export const download: (target: S3Target, destination: string, options: TransferOptions, caDirectory: string | (() => string),
   onProgress?: (progress: TransferProgress) => void, onAdmission?: (queued: boolean) => void) => Promise<TransferProgress>;
 /**
  * 清理已取消任务的远端上传会话或本地下载临时文件，允许重复调用。
  * @param target 原目标及有效临时凭证。上传任务需要终止分片上传的权限。
  * @param options 与原任务一致的目录、scope、任务 ID 和分片大小。
- * @param caDirectory ArkTS 包装层取得的系统 CA 目录绝对路径。
+ * @param caDirectory 系统 CA 目录读取函数或绝对路径，仅 HTTPS 使用。
  * @returns 清理后 Promise 完成。尚未取消时以 FT_CONFLICT 拒绝，收到 FT_BUSY 时待原任务结束后重试。
  */
-export const cleanup: (target: S3Target, options: TransferOptions, caDirectory: string) => Promise<void>;
+export const cleanup: (target: S3Target, options: TransferOptions, caDirectory: string | (() => string)) => Promise<void>;
 
 /** 当前进程内所有实例共享的调度统计。 */
 export interface TransferStats {

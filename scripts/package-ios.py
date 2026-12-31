@@ -44,7 +44,7 @@ def pack(build, variant, dest):
     modules.mkdir()
     (modules / "module.modulemap").write_text('framework module AWSFT {\n  umbrella header "AWSFT.h"\n  export *\n}\n')
     info = dict(CFBundleExecutable="AWSFT", CFBundleName="AWSFT", CFBundleIdentifier="io.awsft.transfer",
-                CFBundleShortVersionString="0.3.0", CFBundleVersion="5", MinimumOSVersion="15.0",
+                CFBundleShortVersionString="0.3.1", CFBundleVersion="6", MinimumOSVersion="15.0",
                 CFBundleInfoDictionaryVersion="6.0", CFBundlePackageType="FMWK",
                 CFBundleSupportedPlatforms=["iPhoneSimulator" if sim else "iPhoneOS"])
     (framework / "Info.plist").write_bytes(plistlib.dumps(info))

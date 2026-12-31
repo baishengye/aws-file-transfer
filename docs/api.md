@@ -643,7 +643,7 @@ static list(directory: string, scope: string): Promise<QueueRecord[]>
 
 | 属性 | 类型 | 说明 |
 | --- | --- | --- |
-| `endpoint` | `string` | HTTPS 服务端点，仅含协议、主机及可选端口。诊断包另允许指定端口的本机回环 HTTP。 |
+| `endpoint` | `string` | 仅含协议、主机及可选端口的 HTTPS 或 HTTP 地址。HTTP 明文传输，请优先使用 HTTPS。 |
 | `region` | `string` | 用于 SigV4 签名的存储区域。 |
 | `bucket` | `string` | 路径式寻址使用的存储桶名称。 |
 | `objectKey` | `string` | 未经 URL 转义的对象键，最多 1024 个 UTF-8 字节，由 SDK 编码。 |
@@ -1783,7 +1783,7 @@ ft_status ft_scheduler_release(uint64_t ticket);
 | --- | --- |
 | `uint32_t struct_size;` | 调用方提供的结构体大小，单位为字节。 |
 | `uint32_t abi_version;` | 调用前设为 FT_ABI_VERSION。 |
-| `const char *endpoint;` | HTTPS 端点，仅含协议、主机及可选端口，最长 270 字节。<br>不含路径、末尾斜杠、用户信息、查询参数或片段。IPv6 地址需加方括号。仅启用 FT_PROBE_LOOPBACK 的诊断构建额外接受带显式端口的本机回环HTTP 地址，例如 `http://127.0.0.1:19640`。 |
+| `const char *endpoint;` | HTTP 或 HTTPS 端点，仅含协议、主机及可选端口，最长 270 字节。<br>不含路径、末尾斜杠、用户信息、查询参数或片段。IPv6 地址需加方括号。显式传入 http:// 时使用明文，文件和会话令牌可能被旁路读取。推荐使用 https://。证书校验失败时不会切换到 HTTP。 |
 | `const char *region;` | 签名区域，如 us-east-1，最长 63 字节。 |
 | `const char *bucket;` | 符合 S3 命名规则的存储桶名，长度为 3 至 63 字节。 |
 | `const char *object_key;` | 原始 UTF-8 键，1 至 1024 字节，禁止控制字符和单点、双点路径段。 |
@@ -1791,7 +1791,7 @@ ft_status ft_scheduler_release(uint64_t ticket);
 | `const char *secret_access_key;` | 临时访问密钥，最长 4096 字节。 |
 | `const char *session_token;` | 会话令牌，最长 65536 字节。 |
 | `int64_t expiration_unix_seconds;` | 凭据到期时间，以 Unix 秒表示，须晚于请求时的系统时间。 |
-| `const char *system_ca_directory;` | HTTPS 必填。iOS 固定传 "/"，由系统验证证书。其他平台传系统 CA 目录绝对路径，最长 4096 字节。 |
+| `const char *system_ca_directory;` | HTTP 忽略此字段，HTTPS 必填。iOS 固定传 "/"，由系统验证证书。其他平台传系统 CA 目录绝对路径，最长 4096 字节。 |
 
 ### [ft_s3_result](../include/file_transfer_s3.h#L70)
 

@@ -4,9 +4,9 @@ plugins {
 
 // 独立 Gradle 工程和随 RN 分发的 Maven 制品使用同一版本。
 group = "io.awsft"
-version = "0.3.0"
+version = "0.3.1"
 
-// 只允许本仓的隔离示例在 debug 构建引入本机回环。SDK 工程自身的 debug 和 release 都只接受 HTTPS。
+// 仅诊断应用的 debug 变体可链接测试授权与本机夹具。正式 SDK 由 endpoint 显式选择协议。
 val isProbe = rootDir.canonicalFile == file("../../../examples/android-probe").canonicalFile
 if (isProbe) {
     layout.buildDirectory.set(rootProject.layout.buildDirectory.dir("transfer"))

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 编译基于 AWS CRT 的 S3 动态库。仅 --probe 启用本机回环测试并额外构建诊断库。
+# 编译基于 AWS CRT 的 S3 动态库。仅 --probe 额外构建独立的诊断库。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dir="$PWD/.work/ohos-crt"

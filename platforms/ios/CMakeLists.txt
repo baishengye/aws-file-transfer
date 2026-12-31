@@ -44,7 +44,7 @@ function(add_framework target probe)
         OUTPUT_NAME AWSFT PREFIX "" SUFFIX "" INSTALL_NAME_DIR "@rpath/AWSFT.framework"
         BUILD_WITH_INSTALL_NAME_DIR ON LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${target}")
     if(probe)
-        target_compile_definitions(${target} PRIVATE FT_PROBE_LOOPBACK=1 FT_PLAY_DIAGNOSTIC=1)
+        target_compile_definitions(${target} PRIVATE FT_PLAY_DIAGNOSTIC=1)
         target_include_directories(${target} PRIVATE "${ROOT}/probes")
         target_sources(${target} PRIVATE "${ROOT}/examples/ios-probe/AWSFTFixture.mm")
     endif()

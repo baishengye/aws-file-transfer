@@ -99,7 +99,7 @@ function scheduler() {
   };
 }
 
-function fixture(execute, store = {}, clock = () => 0) {
+function fixture(execute, store = {}, clock = () => 0, certificateStore = () => '/ca') {
   const calls = [];
   const s3 = scheduler();
   for (const operation of ['upload', 'download', 'put', 'get']) {
@@ -113,7 +113,7 @@ function fixture(execute, store = {}, clock = () => 0) {
     ['libfts3.so', s3],
     ['libftcore.so', store],
     ['@ohos.systemDateTime', { TimeType: { STARTUP: 0 }, getUptime: clock }],
-    ['@ohos.security.certManager', { CertType: { CA_CERT_SYSTEM: 1 }, getCertificateStorePath: () => '/ca' }],
+    ['@ohos.security.certManager', { CertType: { CA_CERT_SYSTEM: 1 }, getCertificateStorePath: certificateStore }],
   ]);
   const api = {};
   loadEntry(api, name => {
@@ -123,6 +123,49 @@ function fixture(execute, store = {}, clock = () => 0) {
   return { client: new api.TransferClient(), queue: new api.TransferQueue(), small: api.SmallObjectTransfer,
     calls, api, s3 };
 }
+
+test('明确指定 HTTP 时不读取系统 CA，HTTPS 仅使用系统目录且不能自动降级', async () => {
+  let reads = 0, unavailable = false;
+  const { api, small, s3 } = fixture(() => result, {}, () => 0, () => {
+    reads++;
+    if (unavailable) throw Error('no certificate store');
+    return '/ca';
+  });
+  const plain = { ...target, endpoint: 'http://192.168.1.10:9000' };
+  const methods = ['put', 'get', 'upload', 'download', 'verifyUpload', 'cleanup'];
+  const seen = [];
+  for (const method of methods) {
+    // 模拟 N-API 在复制端点后才按需调用证书目录提供者，记录所有传输入口。
+    s3[method] = async (current, ...args) => {
+      seen.push(current.endpoint);
+      const ca = args[method === 'put' || method === 'cleanup' ? 1 : 2];
+      assert.equal(typeof ca, 'function');
+      if (current.endpoint.startsWith('https://') && ca() !== '/ca') throw Error('FT_INVALID');
+      return result;
+    };
+  }
+  await small.put(plain, 1);
+  await small.get(plain, 2, '"tag"');
+  const resumable = api.ResumableTransfer;
+  await resumable.upload(plain, 1, options);
+  await resumable.download(plain, 'sample.bin', options);
+  await resumable.verifyUpload(plain, 1, options);
+  await resumable.cleanup(plain, options);
+  assert.equal(reads, 0);
+  assert.deepEqual(seen, methods.map(() => plain.endpoint));
+  await small.put(target, 1);
+  unavailable = true;
+  await rejects(resumable.download(target, 'sample.bin', options), 'FT_INVALID');
+  assert.equal(reads, 2);
+  assert.deepEqual(seen.slice(methods.length), [target.endpoint, target.endpoint]);
+});
+
+test('续签不得把 HTTPS 端点替换为同主机的 HTTP', async () => {
+  const { client, calls } = fixture(expired);
+  await rejects(client.upload(target, 7, options,
+    async () => ({ ...fresh, endpoint: 'http://storage.invalid' })), 'FT_CHANGED');
+  assert.equal(calls.length, 1);
+});
 
 test('整文件上传下载按实际确认通知开始和完成，空对象成功，异常不误报', async () => {
   const { small } = fixture(attempt => {

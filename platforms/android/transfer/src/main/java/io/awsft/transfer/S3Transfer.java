@@ -13,7 +13,7 @@ import java.util.concurrent.CompletionStage;
  *
  * <p>参数或操作失败抛出 IllegalStateException，消息为固定 FT_ 错误码。
  * 凭证过期后由宿主重新获取临时授权，使用同一任务和对象继续。
- * 生产包只接受 HTTPS，调试包另支持带端口的本机回环 HTTP。
+ * 端点支持 HTTP 和 HTTPS。建议使用 HTTPS，显式配置 HTTP 时文件和会话令牌将以明文传输。
  */
 public final class S3Transfer {
     static {

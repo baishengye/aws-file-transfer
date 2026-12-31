@@ -12,7 +12,7 @@
 | 运行离线单元测试 | `AWSFT` | ⌘U，检查 ABI、任务重开、并发排队、暂停、取消、账号隔离和文件清理 |
 | 启动带界面的诊断应用 | `AWSFTProbe` | 从工作区或[示例工程](../../examples/ios-probe/AWSFTProbe.xcodeproj)启动，按 ⌘R |
 
-`AWSFT` 是库，没有独立的启动界面。正式框架只接受 HTTPS，使用 Apple 系统信任链。两套工程都直接编译 `AWSFTTransfer.mm` 和仓库的 `src/`。示例工程单独编译并嵌入 `AWSFTDiagnostics.framework`，仅供模拟器测试。修改共享源码后，重新构建所选方案即可生效。
+`AWSFT` 是库，没有独立的启动界面。从 0.3.1 起，正式框架接受显式指定的 HTTP 和 HTTPS 端点。HTTPS 使用 Apple 系统信任链。两套工程都直接编译 `AWSFTTransfer.mm` 和仓库的 `src/`。示例工程单独编译并嵌入 `AWSFTDiagnostics.framework`，仅供模拟器测试。修改共享源码后，重新构建所选方案即可生效。
 
 ## 依赖和交付
 
@@ -148,7 +148,11 @@ static void roundTrip(NSDictionary *target, NSURL *source, NSString *directory,
 
 ## 参数与进度
 
-`target` 的 `endpoint` 仅含 HTTPS 协议、主机和可选端口。`region`、`bucket`、原始未转义的 `objectKey` 以及临时凭证 `accessKeyId`、`secretAccessKey`、`sessionToken` 都是字符串。`expirationUnixSeconds` 为 Unix 秒，可用整数 `NSNumber` 或十进制字符串。传输前或过期后由宿主续签，SDK 不持久化密钥。
+`target` 的 `endpoint` 仅含协议、主机和可选端口，例如 `http://192.168.1.10:9000` 或 `https://storage.example.com`。桶和对象键单独传入，不加末尾斜杠。分片上传、分段下载和整文件请求共用这一设置。
+
+HTTPS 校验服务端证书，连接失败时不会自动改用 HTTP。HTTP 会明文传输文件和会话令牌，建议仅在受信任的隔离网络中使用。正式框架通过 AWS CRT 发送 S3 请求，本机模拟器的回环 HTTP 验证未添加 ATS 例外。宿主若另用 `URLSession` 请求业务授权，仍应遵循 [Apple 的 ATS 说明](https://developer.apple.com/documentation/security/preventing-insecure-network-connections)。无需为接入 SDK 全局关闭 ATS。
+
+`region`、`bucket`、原始未转义的 `objectKey` 以及临时凭证 `accessKeyId`、`secretAccessKey`、`sessionToken` 都是字符串。`expirationUnixSeconds` 为 Unix 秒，可用整数 `NSNumber` 或十进制字符串。传输前或过期后由宿主续签，SDK 不持久化密钥。
 
 | options 字段 | 要求 |
 | --- | --- |

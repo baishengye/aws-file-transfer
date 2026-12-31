@@ -68,11 +68,21 @@
     XCTAssertEqual(ft_abi_version(), FT_ABI_VERSION);
     XCTAssertNil(NSClassFromString(@"AWSFTFixture"));
     NSMutableDictionary *target = self.target.mutableCopy;
-    target[@"endpoint"] = @"http://127.0.0.1:19640";
-    NSError *error = nil;
-    XCTAssertNil([AWSFTTransfer download:target destination:@"sample" options:self.options progress:nil error:&error]);
-    // 正式 SDK 先拒绝 HTTP。诊断版本允许回环端点，随后才会返回 FT_EXPIRED。
-    XCTAssertEqual(error.code, FT_INVALID);
+    // 使用已过期的占位凭证。到达过期校验即说明正式框架接受该端点，不会访问外部服务。
+    for (NSString *endpoint in @[@"http://127.0.0.1:19640", @"http://192.168.1.10:9000",
+                                 @"http://storage.invalid", @"https://storage.invalid"]) {
+        target[@"endpoint"] = endpoint;
+        NSError *error = nil;
+        XCTAssertNil([AWSFTTransfer download:target destination:@"sample" options:self.options progress:nil error:&error]);
+        XCTAssertEqual(error.code, FT_EXPIRED, @"%@", endpoint);
+    }
+    for (NSString *endpoint in @[@"http://", @"http://storage.invalid:0", @"http://user@storage.invalid",
+                                 @"http://storage.invalid/bucket", @"ftp://storage.invalid"]) {
+        target[@"endpoint"] = endpoint;
+        NSError *error = nil;
+        XCTAssertNil([AWSFTTransfer download:target destination:@"sample" options:self.options progress:nil error:&error]);
+        XCTAssertEqual(error.code, FT_INVALID, @"%@", endpoint);
+    }
 }
 
 - (void)testTaskReopenAndScopeIsolation {

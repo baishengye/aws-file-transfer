@@ -290,13 +290,24 @@ ft_status inputs(napi_env env, napi_callback_info info, Work& job, napi_value& o
     };
     if (!field("endpoint", 512, job.endpoint) || !field("region", 64, job.region) ||
         !field("bucket", 63, job.bucket) || !field("objectKey", 1024, job.key) ||
-        !readString(env, args[required - 1], PATH_MAX - 1, job.ca, true) ||
         (job.operation == Operation::Get && !readString(env, args[2], sizeof(job.result.etag) - 1, job.expected)) ||
         napi_get_named_property(env, args[0], "expirationUnixSeconds", &value) != napi_ok ||
         !integer(env, value, maxSafeInteger, job.expires) || !job.expires) return FT_INVALID;
-    // HTTPS 必须有系统 CA 目录。C 层继续检查端点，仅诊断构建允许指定的回环 HTTP。
-    if (job.endpoint.compare(0, 7, "http://") != 0 &&
-        (job.endpoint.compare(0, 8, "https://") != 0 || job.ca.empty() || job.ca[0] != '/')) return FT_INVALID;
+    // 仅在已复制的端点明确选择 HTTPS 时向 ArkTS 同步获取系统 CA 目录。
+    // 保留对旧版直接传入目录字符串的兼容。证书目录不可用时绝不改用 HTTP。
+    if (job.endpoint.compare(0, 8, "https://") == 0) {
+        napi_value ca = args[required - 1];
+        if (napi_typeof(env, ca, &type) != napi_ok) return FT_INVALID;
+        if (type == napi_function) {
+            napi_value receiver;
+            if (napi_get_undefined(env, &receiver) != napi_ok ||
+                napi_call_function(env, receiver, ca, 0, nullptr, &value) != napi_ok) return FT_INVALID;
+            ca = value;
+        }
+        if (!readString(env, ca, PATH_MAX - 1, job.ca) || job.ca[0] != '/') return FT_INVALID;
+    } else if (job.endpoint.compare(0, 7, "http://") != 0) {
+        return FT_INVALID;
+    }
     if (!field("accessKeyId", credentialLimit, job.access) ||
         !field("secretAccessKey", credentialLimit, job.secret) ||
         !field("sessionToken", credentialLimit, job.token)) return FT_INVALID;

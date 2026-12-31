@@ -1,6 +1,6 @@
 # 原生多文件调度与重启恢复
 
-0.3.0 的 Android、HarmonyOS、iOS SDK 共用一份 C++ 调度逻辑和 SQLite 待办表。独立应用直接链接对应的 AAR、HAR 或 XCFramework 即可使用全部功能。调度器随 SDK 加载，应用无需安装 React Native 或提供业务数据库。
+0.3.1 的 Android、HarmonyOS、iOS SDK 共用一份 C++ 调度逻辑和 SQLite 待办表。独立应用直接链接对应的 AAR、HAR 或 XCFramework 即可使用全部功能。调度器随 SDK 加载，应用无需安装 React Native 或提供业务数据库。
 
 ## 选择入口
 
@@ -42,7 +42,7 @@ Android 使用 `S3Transfer.StateListener`，HarmonyOS 使用末尾可选参数 `
 | 检查项 | 行为 |
 | --- | --- |
 | 相同私有目录、scope、taskId | 返回 `FT_BUSY`，避免两个实例驱动同一断点 |
-| 相同端点、存储桶、原始对象键的上传 | 返回 `FT_CONFLICT`，覆盖不同 scope 和目录。比较时统一主机大小写、端口前导零和默认 HTTPS 端口 |
+| 相同端点、存储桶、原始对象键的上传 | 返回 `FT_CONFLICT`，覆盖不同 scope 和目录。比较时统一主机大小写、端口前导零和默认端口（HTTP 80、HTTPS 443）。不同协议分别比较 |
 | 相同目录、相同文件名的下载 | 返回 `FT_CONFLICT`，不同 scope 共用目录时同样检查。允许下载同一对象到不同文件 |
 | 等待或暂停的托管实例 | 保留任务与写入目标，不占请求名额。关闭后释放内存占用并保留未完成的待办 |
 

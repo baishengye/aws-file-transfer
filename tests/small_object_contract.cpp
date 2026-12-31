@@ -94,8 +94,11 @@ void endpoints() {
     file.seed();
     auto dest = target();
     auto out = result();
-    for (auto url : {"http://objects.example.test:80", "http://localhost:19640",
-                     "http://127.0.0.1", "http://127.0.0.1:0", "http://127.0.0.1:65536",
+    for (auto url : {"http://", "http://:9000", "http://a:abc", "http://a:", "http://[invalid]",
+                     "http://[::1]bad", "http://999.1.2.3", "http://user@objects.example.test",
+                     "http://objects.example.test?x=1", "http://objects.example.test#fragment",
+                     "http://a\\b", "http://a\r\nX-Test:1", "ftp://localhost", "objects.example.test",
+                     "http://127.0.0.1:0", "http://127.0.0.1:65536",
                      "http://127.0.0.1:19640/path", "https://user@objects.example.test",
                      "https://objects.example.test?x=1", "https://objects.example.test/path",
                      "https://objects.example.test#fragment"}) {
@@ -110,16 +113,21 @@ void endpoints() {
     dest.system_ca_directory = nullptr;
     EXPECT(ft_s3_put_fd(&dest, file.fd, &out), FT_INVALID);
     CHECK(mock.calls == 0);
-    dest = target();
-    dest.endpoint = "http://127.0.0.1:19640";
-#ifdef FT_PROBE_LOOPBACK
-    dest.system_ca_directory = "";
-    EXPECT(ft_s3_put_fd(&dest, file.fd, &out), FT_OK);
-    CHECK(mock.calls == 1);
-#else
-    EXPECT(ft_s3_put_fd(&dest, file.fd, &out), FT_INVALID);
-    CHECK(mock.calls == 0);
-#endif
+    // HTTP 不需要 CA。正式版本与诊断版本共用同一条校验路径。
+    for (auto url : {"http://objects.example.test", "http://objects.example.test:80",
+                     "http://localhost:19640", "http://127.0.0.1", "http://192.168.1.12:9000",
+                     "http://[::1]:9000", "http://[2001:db8::1]"}) {
+        dest.endpoint = url;
+        const auto before = mock.calls;
+        mock.reply = success();
+        EXPECT(ft_s3_put_fd(&dest, file.fd, &out), FT_OK);
+        CHECK(mock.put && mock.body == DATA && mock.path == PATH);
+        File copy;
+        mock.reply = success(DATA);
+        EXPECT(ft_s3_get_fd(&dest, copy.fd, ETAG, &out), FT_OK);
+        CHECK(!mock.put && mock.ifMatch == ETAG && mock.calls == before + 2);
+        copy.verify();
+    }
 }
 
 void invalid() {

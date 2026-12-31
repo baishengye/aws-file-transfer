@@ -245,13 +245,11 @@ struct RequestClient::Impl {
             aws_tls_connection_options_init_from_ctx(&connection, tls);
             config.tls_mode = AWS_MR_TLS_ENABLED;
             config.tls_connection_options = &connection;
-        } else {
-#ifdef FT_PROBE_LOOPBACK
-            if (std::string_view(endpointUrl).find("http://127.0.0.1:") != 0) return false;
+        } else if (std::string_view(endpointUrl).find("http://") == 0) {
+            // 协议只由本次传入的端点决定。HTTPS 初始化失败不会走到此分支。
             config.tls_mode = AWS_MR_TLS_DISABLED;
-#else
+        } else {
             return false;
-#endif
         }
         // 禁止从进程环境隐式继承代理，保持请求路径可控。
         proxy_env_var_settings proxy{};

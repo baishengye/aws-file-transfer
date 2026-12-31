@@ -17,14 +17,13 @@ class PackageIsolation(unittest.TestCase):
         self.assertEqual(stats("003 T ft_store_get")["exports"], 0)
 
 
-    def check(self, probe=False, loopback=False, fixture=False, wrong_version=False, extra=False):
+    def check(self, probe=False, marker=b"", wrong_version=False, extra=False, wrong_mode=False):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
             sources = {lib: folder / lib for lib in ("libftcore", "libfts3")}
             sources["libftcore"].write_bytes(b"\x7fELFcore")
-            sources["libfts3"].write_bytes(b"\x7fELFs3" + (b"http://127.0.0.1:" if loopback else b"")
-                                        + (b"ft-local-test" if fixture else b""))
-            version = "0.1.0-probe" if probe else "0.1.0"
+            sources["libfts3"].write_bytes(b"\x7fELFs3" + marker)
+            version = "0.1.0-probe" if probe != wrong_mode else "0.1.0"
             archive = folder / "sample.har"
             with tarfile.open(archive, "w:gz") as har:
                 def put(name, body):
@@ -41,15 +40,17 @@ class PackageIsolation(unittest.TestCase):
                     put("libs/arm64-v8a/libcrtprobe.so", b"\x7fELFtest")
             verify(archive, version, sources, probe)
 
-    def test_production_and_probe_require_their_own_endpoint_policy(self):
-        self.check()
-        self.check(probe=True, loopback=True)
+    def test_no_required_loopback_literal_in_either_package(self):
         for probe in (False, True):
-            with self.assertRaisesRegex(ValueError, "endpoint policy"):
-                self.check(probe=probe, loopback=not probe)
+            self.check(probe=probe)
+            self.check(probe=probe, marker=b"http://")
 
-    def test_no_test_credential_wrong_version_or_extra_library_in_either_package(self):
+    def test_no_fixture_wrong_version_or_extra_library_in_either_package(self):
         for probe in (False, True):
-            for defect in ("fixture", "wrong_version", "extra"):
+            for marker in (b"ft-local-test", b"ft-harmony-test", b"play.min.io",
+                           b"http://127.0.0.1:19640", b"http://127.0.0.1:19641"):
+                with self.subTest(probe=probe, marker=marker), self.assertRaisesRegex(ValueError, "Fixture data"):
+                    self.check(probe=probe, marker=marker)
+            for defect in ("wrong_mode", "wrong_version", "extra"):
                 with self.subTest(probe=probe, defect=defect), self.assertRaises(ValueError):
-                    self.check(probe=probe, loopback=probe, **{defect: True})
+                    self.check(probe=probe, **{defect: True})

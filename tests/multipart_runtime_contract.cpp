@@ -780,6 +780,16 @@ int main(int argc, char** argv) {
         auto claim = [&](uint64_t& id, const char* endpoint) {
             return ft_scheduler_claim(&opt, FT_UPLOAD, endpoint, target.bucket, target.object_key, nullptr, &id);
         };
+        // 同一 HTTP 主机省略端口和显式 80 共享写锁。HTTPS、非默认端口仍是不同端点。
+        EXPECT(claim(a, "http://objects.example.test"), FT_OK);
+        opt.task_id = "other-http";
+        EXPECT(claim(extra, "http://OBJECTS.EXAMPLE.test:00080"), FT_CONFLICT);
+        EXPECT(claim(extra, "http://objects.example.test:443"), FT_OK);
+        EXPECT(ft_scheduler_release(extra), FT_OK);
+        EXPECT(claim(extra, target.endpoint), FT_OK);
+        EXPECT(ft_scheduler_release(extra), FT_OK);
+        EXPECT(ft_scheduler_release(a), FT_OK);
+        opt.task_id = "task-A";
         EXPECT(claim(a, target.endpoint), FT_OK);
         EXPECT(claim(extra, target.endpoint), FT_BUSY);
         EXPECT(ft_scheduler_configure(1, 1, 1), FT_BUSY);

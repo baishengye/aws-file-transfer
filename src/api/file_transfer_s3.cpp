@@ -80,16 +80,18 @@ bool validPort(View port) {
 // 端点只允许协议、主机和可选端口。签名路径单独构造，避免把查询参数带入凭证请求。
 bool validEndpoint(const ft_s3_target& target) {
     auto endpoint = bounded(target.endpoint, 270);
-#ifdef FT_PROBE_LOOPBACK
-    constexpr View loopback = "http://127.0.0.1:";
-    if (endpoint.substr(0, loopback.size()) == loopback) return validPort(endpoint.substr(loopback.size()));
-#endif
-    constexpr View scheme = "https://";
-    if (endpoint.substr(0, scheme.size()) != scheme) return false;
-    const auto ca = bounded(target.system_ca_directory, 4096);
-    if (ca.empty() || ca.front() != '/') return false;
-    for (unsigned char c : ca) if (c < 0x20 || c == 0x7f) return false;
-    endpoint.remove_prefix(scheme.size());
+    constexpr View https = "https://", http = "http://";
+    if (endpoint.substr(0, https.size()) == https) {
+        const auto ca = bounded(target.system_ca_directory, 4096);
+        if (ca.empty() || ca.front() != '/') return false;
+        for (unsigned char c : ca) if (c < 0x20 || c == 0x7f) return false;
+        endpoint.remove_prefix(https.size());
+    } else if (endpoint.substr(0, http.size()) == http) {
+        // 仅在调用方显式指定 HTTP 时使用明文。两种协议共用以下主机和端口校验。
+        endpoint.remove_prefix(http.size());
+    } else {
+        return false;
+    }
     if (endpoint.empty()) return false;
     if (endpoint.front() == '[') {
         const auto end = endpoint.find(']');
