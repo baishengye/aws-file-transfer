@@ -5,6 +5,7 @@
         ft_scheduler_stats;
         ft_scheduler_claim;
         ft_scheduler_enqueue;
+        ft_scheduler_enqueue_ex;
         ft_scheduler_on_ready;
         ft_scheduler_withdraw;
         ft_scheduler_finish;

@@ -19,6 +19,20 @@
 - (const char *)fileSystemRepresentation { return self.url.fileSystemRepresentation; }
 @end
 
+// 只替换需要网络的数据传输。真实实例、SQLite 待办、调度与释放流程不变。
+@interface TwoBatchTask : AWSFTManagedTask
+@end
+@implementation TwoBatchTask {
+    BOOL _sentFirstBatch;
+}
+- (NSDictionary *)transferWithProgress:(AWSFTProgress)progress error:(NSError **)error {
+    NSDictionary *result = @{@"completed": @(_sentFirstBatch)};
+    _sentFirstBatch = YES;
+    progress(result);
+    return result;
+}
+@end
+
 @interface AWSFTTests : XCTestCase
 @property(nonatomic, strong) NSURL *directory;
 @end
@@ -315,6 +329,129 @@
     XCTAssertTrue([job cancel:&error]);
     XCTAssertEqualObjects([AWSFTTransfer store:@"queueList" options:self.options error:&error], @[]);
     XCTAssertEqual(ft_scheduler_configure(2, 2, 2), FT_OK);
+}
+
+// 当入队与释放名额紧挨着发生时，仍应收到本次入队时的准确标记，不能事后查询总数推断。
+- (void)testEnqueueReturnsWaitingDecision {
+    XCTAssertEqual(ft_scheduler_configure(1, 1, 1), FT_OK);
+    NSMutableArray<NSNumber *> *tickets = [NSMutableArray array];
+    for (NSString *name in @[@"first", @"second"]) {
+        NSMutableDictionary *options = self.options.mutableCopy;
+        options[@"taskId"] = name;
+        NSDictionary *claim = @{@"op": @"claim", @"direction": @"download", @"options": options, @"destination": name};
+        NSNumber *ticket = [AWSFTTransfer schedule:claim error:nil][@"ticket"];
+        XCTAssertNotNil(ticket);
+        [tickets addObject:ticket];
+        NSDictionary *enqueue = @{@"op": @"enqueue", @"ticket": ticket};
+        NSDictionary *result = [AWSFTTransfer schedule:enqueue error:nil];
+        XCTAssertEqualObjects(result[@"queued"], @(tickets.count == 2));
+    }
+    for (NSNumber *ticket in tickets) XCTAssertEqual(ft_scheduler_release(ticket.unsignedLongLongValue), FT_OK);
+    XCTAssertEqual(ft_scheduler_configure(2, 2, 2), FT_OK);
+}
+
+- (void)testWaitingThenRunningBeforeExpiredFailure {
+    XCTAssertEqual(ft_scheduler_configure(1, 1, 1), FT_OK);
+    NSNumber *owner = [self enqueue:@"owner" upload:YES parts:1];
+    AWSFTManagedTask *task = [AWSFTManagedTask download:self.target destination:@"copy.bin"
+                                               options:self.options restore:NO error:nil];
+    NSMutableArray *events = [NSMutableArray array];
+    XCTestExpectation *done = [self expectationWithDescription:@"获准后执行真实过期授权检查"];
+    task.onStateChange = ^(NSString *state) {
+        [events addObject:state];
+        if ([state isEqual:@"running"]) {
+            // 观察者抛异常不能改变错误码、阻止完成回调或泄漏任务名额。
+            @throw [NSException exceptionWithName:@"Observer" reason:@"test" userInfo:nil];
+        }
+    };
+    XCTAssertTrue([task startWithProgress:nil completion:^(NSDictionary *result, NSError *reason) {
+        XCTAssertNil(result);
+        XCTAssertEqual(reason.code, FT_EXPIRED);
+        XCTAssertEqualObjects(events, (@[@"queued", @"running", @"failed"]));
+        [done fulfill];
+    } error:nil]);
+    XCTAssertEqual(ft_scheduler_release(owner.unsignedLongLongValue), FT_OK);
+    [self waitForExpectations:@[done] timeout:5];
+    XCTAssertNil(task.onStateChange);
+    [self expectFiles:0 waiting:0 reserved:0];
+    XCTAssertEqual(ft_scheduler_configure(2, 2, 2), FT_OK);
+}
+
+- (void)testReentrantPauseThenCloseRestoreAndCancel {
+    XCTAssertEqual(ft_scheduler_configure(1, 1, 1), FT_OK);
+    NSNumber *owner = [self enqueue:@"owner" upload:NO parts:1];
+    NSURL *source = [self.directory URLByAppendingPathComponent:@"never-opened.bin"];
+    AWSFTManagedTask *task = [AWSFTManagedTask upload:self.target source:source options:self.options
+                                            restore:NO error:nil];
+    NSMutableArray *events = [NSMutableArray array];
+    XCTestExpectation *paused = [self expectationWithDescription:@"从排队通知暂停"];
+    XCTestExpectation *closed = [self expectationWithDescription:@"主动关闭一次"];
+    __weak AWSFTManagedTask *weakTask = task;
+    task.onStateChange = ^(NSString *state) {
+        [events addObject:state];
+        if ([state isEqual:@"queued"]) XCTAssertTrue([weakTask pause:nil]);
+        if ([state isEqual:@"closed"]) [closed fulfill];
+    };
+    XCTAssertTrue([task startWithProgress:nil completion:^(NSDictionary *result, NSError *reason) {
+        XCTAssertEqual(reason.code, FT_CONFLICT);
+        XCTAssertEqualObjects(events, (@[@"queued", @"paused"]));
+        [paused fulfill];
+    } error:nil]);
+    [self waitForExpectations:@[paused] timeout:5];
+    XCTAssertTrue([task pause:nil]);
+    XCTAssertTrue([task close:nil]);
+    XCTAssertTrue([task close:nil]);
+    [self waitForExpectations:@[closed] timeout:5];
+    XCTAssertEqualObjects(events, (@[@"queued", @"paused", @"closed"]));
+    XCTAssertEqual(ft_scheduler_release(owner.unsignedLongLongValue), FT_OK);
+
+    AWSFTManagedTask *restored = [AWSFTManagedTask upload:self.target source:source options:self.options
+                                                restore:YES error:nil];
+    XCTestExpectation *canceled = [self expectationWithDescription:@"从运行通知取消，不等待首个进度"];
+    __weak AWSFTManagedTask *weakRestored = restored;
+    restored.onStateChange = ^(NSString *state) {
+        [events addObject:state];
+        if ([state isEqual:@"running"]) XCTAssertTrue([weakRestored cancel:nil]);
+    };
+    XCTAssertTrue([restored startWithProgress:^(NSDictionary *event) {
+        XCTFail(@"取消后不应开始传输");
+    } completion:^(NSDictionary *result, NSError *reason) {
+        XCTAssertEqual(reason.code, FT_CONFLICT);
+        XCTAssertEqualObjects(events, (@[@"queued", @"paused", @"closed", @"paused", @"running", @"canceled"]));
+        [canceled fulfill];
+    } error:nil]);
+    [self waitForExpectations:@[canceled] timeout:5];
+    XCTAssertEqualObjects([AWSFTTransfer store:@"queueList" options:self.options error:nil], @[]);
+    XCTAssertEqual(ft_scheduler_configure(2, 2, 2), FT_OK);
+}
+
+- (void)testBothDirectionsPartialThenCompleted {
+    for (NSNumber *upload in @[@YES, @NO]) {
+        NSMutableDictionary *options = self.options.mutableCopy;
+        options[@"maxParts"] = @1;
+        AWSFTManagedTask *task = upload.boolValue
+            ? [TwoBatchTask upload:self.target source:self.directory options:options restore:NO error:nil]
+            : [TwoBatchTask download:self.target destination:@"copy.bin" options:options restore:NO error:nil];
+        NSMutableArray *events = [NSMutableArray array];
+        task.onStateChange = ^(NSString *state) { [events addObject:state]; };
+        for (NSUInteger round = 0; round < 2; ++round) {
+            XCTestExpectation *done = [self expectationWithDescription:@"分批结束"];
+            XCTAssertTrue([task startWithProgress:^(NSDictionary *event) {
+                [events addObject:@"progress"];
+            } completion:^(NSDictionary *result, NSError *reason) {
+                XCTAssertNil(reason);
+                XCTAssertEqualObjects(result[@"completed"], @(round == 1));
+                [events addObject:@"completion"];
+                [done fulfill];
+            } error:nil]);
+            [self waitForExpectations:@[done] timeout:5];
+        }
+        XCTAssertEqualObjects(events, (@[@"running", @"progress", @"partial", @"completion",
+                                        @"running", @"progress", @"completed", @"completion"]));
+        XCTAssertTrue([task close:nil]);
+        XCTAssertNil(task.onStateChange);
+        XCTAssertEqualObjects([AWSFTTransfer store:@"queueList" options:options error:nil], @[]);
+    }
 }
 
 @end

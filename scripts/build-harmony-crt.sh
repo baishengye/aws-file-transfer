@@ -50,10 +50,10 @@ grep -q ' T ft_s3_download_file$' "$out/exports.txt"
 grep -q ' T ft_s3_cleanup_cancelled$' "$out/exports.txt"
 grep -q ' T ft_s3_upload_fd_observed$' "$out/exports.txt"
 grep -q ' T ft_s3_download_file_observed$' "$out/exports.txt"
-for method in configure configure_ex stats claim enqueue on_ready withdraw finish release; do
+for method in configure configure_ex stats claim enqueue enqueue_ex on_ready withdraw finish release; do
   grep -q " T ft_scheduler_${method}$" "$out/exports.txt"
 done
-if grep -vE ' T ft_(s3_((get|put|verify_upload)_fd|(upload_fd|download_file)(_observed)?|cleanup_cancelled)|scheduler_(configure|configure_ex|stats|claim|enqueue|on_ready|withdraw|finish|release))$' "$out/exports.txt"; then
+if grep -vE ' T ft_(s3_((get|put|verify_upload)_fd|(upload_fd|download_file)(_observed)?|cleanup_cancelled)|scheduler_(configure|configure_ex|stats|claim|enqueue|enqueue_ex|on_ready|withdraw|finish|release))$' "$out/exports.txt"; then
   echo "Unexpected S3 native exports" >&2
   exit 1
 fi

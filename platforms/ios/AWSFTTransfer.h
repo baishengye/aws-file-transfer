@@ -5,6 +5,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 工作线程上的同步通知。字节数为十进制字符串，completed 才表示整个任务成功。
 typedef void (^AWSFTProgress)(NSDictionary *progress);
 
+/// 单个托管任务的状态变化，取值见 AWSFTManagedTask.onStateChange。
+typedef void (^AWSFTStateChange)(NSString *state);
+
 /**
  * S3 传输和本地任务管理。请在工作线程调用所有方法，更新界面时自行切回主线程。
  *
@@ -33,7 +36,8 @@ __attribute__((visibility("default")))
  * 任务建议通过 AWSFTManagedTask 管理。
  *
  * 自定义桥可用 claim 登记 direction、options 与写入目标，返回 ticket。上传目标
- * 为 endpoint、bucket、objectKey，下载为 destination。enqueue 后订阅 whenReady，
+ * 为 endpoint、bucket、objectKey，下载为 destination。enqueue 返回 queued 布尔值，
+ * 表示本次调度是否需要等待。无论是否等待，入队后都应订阅 whenReady，
  * 获准后将 ticket 放进传输 options。撤回等待用 withdraw。执行退出后用 finish 归还
  * 名额，release 释放任务和目标。op 放在请求字典中，不能持久化或复用旧 ticket。
  */
@@ -116,6 +120,17 @@ __attribute__((visibility("default")))
                           options:(NSDictionary *)options
                           restore:(BOOL)restore
                             error:(NSError * _Nullable * _Nullable)error;
+
+/**
+ * 上传、下载共用的状态回调。建议启动前设置。设为 nil 后停止接收新事件。
+ * queued 仅在本轮确实排队时发出，running 表示已获准执行，早于打开文件或首条进度。
+ * paused 表示已暂停，partial 表示本批片数用完，二者都可再次启动。
+ * completed、failed、canceled 分别表示完成、失败和取消。主动关闭空闲句柄时发出 closed。
+ * 恢复为暂停的实例设置回调时也会收到 paused。短期凭证过期由宿主重新授权和创建实例。
+ * 同一任务在后台串行通知，状态回调可以请求暂停或取消。刷新界面请切回主线程。
+ * 监听器需要引用本任务时请弱引用，避免循环持有。
+ */
+@property (nonatomic, copy, nullable) AWSFTStateChange onStateChange;
 
 /// 启动或恢复，成功入队后本轮 completion 恰好一次。回调在工作线程，勿阻塞或抛异常。
 /// 暂停或取消导致本轮以 FT_CONFLICT 退出。暂停时保留句柄，等待回调后可再次调用此方法。

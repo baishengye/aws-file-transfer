@@ -49,6 +49,7 @@ NSDictionary *stats = [AWSFTTransfer schedule:@{@"op": @"stats"} error:&error];
 ```objc
 static AWSFTManagedTask *submit(NSDictionary *target, NSURL *source, NSString *directory,
                                 NSString *taskID, BOOL restore, AWSFTProgress onProgress,
+                                AWSFTStateChange onStateChange,
                                 void (^finish)(NSDictionary *, NSError *), NSError **error) {
     NSDictionary *options = @{
         @"directory": directory, @"scope": @"test-user", @"taskId": taskID,
@@ -56,6 +57,7 @@ static AWSFTManagedTask *submit(NSDictionary *target, NSURL *source, NSString *d
     };
     AWSFTManagedTask *task = [AWSFTManagedTask upload:target source:source options:options
                                              restore:restore error:error];
+    task.onStateChange = onStateChange;
     if (![task startWithProgress:onProgress completion:finish error:error]) return nil;
     return task;
 }
@@ -78,6 +80,34 @@ NSArray *records = [AWSFTTransfer store:@"queueList" options:account error:&erro
 ```
 
 记录按入队顺序包含 `taskId`、`direction` 和 `paused`。等待日志不保存文件地址、对象键、凭证或回调。重启后应由宿主重新提供原文件、目标和授权，以 `restore:YES` 创建同方向实例。对已暂停的记录，用户明确恢复后再调用启动方法。上传合并结果未知时请先核实，取消后清理失败时请重试清理。若成功后还没来得及移除待办就退出，先处理已有结果，再对已无实例的任务调用 `store:@"queueRemove"`，不要重复传输。
+
+### 单个文件的状态通知
+
+上传和下载都可以在调用 `startWithProgress:completion:error:` 前设置 `task.onStateChange`。每个句柄只报告自己的状态，宿主可用稳定的 `taskId` 标识文件。保留原有启动方法即可继续只接收进度。
+
+```objc
+// updateUI 由宿主提供。回调和传输在同一条后台串行队列上执行。
+task.onStateChange = ^(NSString *state) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        updateUI(taskID, state);
+    });
+};
+```
+
+| 状态 | 何时发出 |
+| --- | --- |
+| `queued` | 原生调度器确定本轮需要等待。立即获得名额的任务跳过此状态。 |
+| `running` | 已获准执行，即将打开文件或读取远端元数据。首条字节进度可能稍后才到。 |
+| `paused` | 已暂停。等待时暂停会直接从 `queued` 进入 `paused`。恢复为暂停的句柄设置回调时也会收到此状态。 |
+| `partial` | 达到 `maxParts`，本批已完成，文件仍有缺片。保留句柄，待本轮完成回调后启动下一批。 |
+| `completed` | 文件传输完成并移除待办，仍须按业务流程确认成功结果。 |
+| `failed` | 本轮执行或收尾失败，请查看完成回调的错误码。 |
+| `canceled` | 已取消并清理成功。 |
+| `closed` | 主动关闭空闲句柄，保留待办。任务自然结束不会额外发出 `closed`。 |
+
+状态回调与进度按顺序送达，每轮最后一个状态先于 `completion`。回调内可调用暂停或取消。引用句柄时用 `__weak`，不要同步等待本轮结束。将回调设为 `nil` 会停止订阅，已提交的通知仍可能送达。启动方法同步返回 `NO` 时没有新一轮回调，请检查 `error`。
+
+iOS 原生托管任务遇到 `FT_EXPIRED` 会结束本轮并报告 `failed`，由宿主更新凭证并以 `restore:YES` 重新创建。SDK 不把分片内部的网络重试当成整文件重试。同步上传和下载接口只提供字节进度。自定义桥可以从 `schedule` 的 `enqueue` 返回值读取 `queued` 布尔值，随后统一通过 `whenReady:completion:` 等待获准。
 
 ## 上传后下载
 

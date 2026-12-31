@@ -10,7 +10,16 @@
 
 从 `aws-s3-file-transfer` 导入以下类和类型。完整示例见[接入说明](../platforms/harmony/README.md)。
 
-### [SmallObjectTransfer](../platforms/harmony/transfer/Index.ets#L45)
+### [TransferState](../platforms/harmony/transfer/Index.ets#L7)
+
+```ts
+export type TransferState = 'queued' | 'running' | 'paused' | 'retrying' | 'partial' |
+  'completed' | 'failed' | 'canceled' | 'closed';
+```
+
+单个文件的可见状态。partial 表示达到本轮片数上限，调用方仍需继续传输。
+
+### [SmallObjectTransfer](../platforms/harmony/transfer/Index.ets#L83)
 
 单次上传或下载最多 8 MiB 的完整对象。每次调用使用宿主提供的临时凭证，不自动续签、重试或创建持久化任务。原生桥在入队前复制文件描述符。宿主负责关闭原描述符，传输结束前须保持文件内容稳定。
 
@@ -44,7 +53,7 @@ static get(target: S3Target, fd: number, expectedETag: string,
 
 **返回值**　成功时 Promise 返回传输结果。版本不符或文件变化时以 FT_CHANGED 拒绝，对象不存在时以 FT_NOT_FOUND 拒绝，超出大小限制时以 FT_TOO_LARGE 拒绝。
 
-### [ResumableTransfer](../platforms/harmony/transfer/Index.ets#L79)
+### [ResumableTransfer](../platforms/harmony/transfer/Index.ets#L117)
 
 在应用私有目录内保存分片断点。继续同一任务时沿用原目录、scope、任务 ID、目标对象和分片大小。非空对象最多分为 10000 片。零字节对象请使用 SmallObjectTransfer。当 completed 为 false 时，再次调用相同方法可继续传输。临时凭证过期后由宿主提供新凭证。任务完成后可通过 TransferStore.pending 查询，宿主保存业务结果后调用 TransferStore.acknowledge 确认。可选的 onProgress 在 ArkTS 线程依次报告恢复起点、分片内进度、已确认片和最终成功。慢消费者可能合并中间通知。只有 completed 为 true 才表示合并或发布已成功。以 Promise 拒绝判断失败，不会通过回调传递凭证或文件内容。任务占用时 Promise 以 FT_BUSY 拒绝。收到 FT_UNCERTAIN 时应先核实传输结果，避免重复提交。
 
@@ -52,7 +61,7 @@ static get(target: S3Target, fd: number, expectedETag: string,
 
 ```ts
 static upload(target: S3Target, fd: number, options: TransferOptions,
-    onProgress?: (progress: TransferProgress) => void): Promise<TransferProgress>
+    onProgress?: (progress: TransferProgress) => void, onStateChange?: (state: TransferState) => void): Promise<TransferProgress>
 ```
 
 上传普通文件，恢复时核对本地断点与远端已接收的分片。
@@ -61,6 +70,7 @@ static upload(target: S3Target, fd: number, options: TransferOptions,
 - `fd`　可读且支持按偏移读取的源文件描述符。原生桥在入队前复制 fd，宿主负责关闭原描述符，直到任务完成前应保持源内容不变。
 - `options`　持久化任务标识、分片大小、并发数及本次调用的片数上限。
 - `onProgress`　可选回调。transferredBytes 含在途字节，confirmedBytes 只含已确认的分片。同步异常不改变传输结果，Promise 结束后不再调用。
+- `onStateChange`　可选单文件状态回调。实际等待时通知 queued，获准后通知 running，分批未完成时通知 partial。
 
 **返回值**　Promise 返回本次调用结束时的进度。已过期的凭证会导致 FT_EXPIRED，源文件变化会导致 FT_CHANGED。
 
@@ -82,7 +92,7 @@ static verifyUpload(target: S3Target, fd: number, options: TransferOptions): Pro
 
 ```ts
 static download(target: S3Target, destination: string, options: TransferOptions,
-    onProgress?: (progress: TransferProgress) => void): Promise<TransferProgress>
+    onProgress?: (progress: TransferProgress) => void, onStateChange?: (state: TransferState) => void): Promise<TransferProgress>
 ```
 
 分段下载并持久化已确认区间，完成后将文件发布到 options.directory 下。
@@ -91,6 +101,7 @@ static download(target: S3Target, destination: string, options: TransferOptions,
 - `destination`　尚不存在的单个文件名，最多 255 个 UTF-8 字节。不能含路径分隔符或控制字符，不能为单点、双点或以 .ft- 开头。续传时使用原文件名。
 - `options`　持久化任务标识、分片大小、并发数及本次调用的片数上限。
 - `onProgress`　可选回调。transferredBytes 含在途字节，confirmedBytes 只含已确认的分片。同步异常不改变传输结果，Promise 结束后不再调用。
+- `onStateChange`　可选单文件状态回调。实际等待时通知 queued，获准后通知 running，分批未完成时通知 partial。
 
 **返回值**　Promise 返回本次调用结束时的进度。对象版本变化时以 FT_CHANGED 拒绝，目标已存在时以FT_CONFLICT 拒绝，参数不合法时以 FT_INVALID 拒绝。
 
@@ -107,7 +118,7 @@ static cleanup(target: S3Target, options: TransferOptions): Promise<void>
 
 **返回值**　清理完成后 Promise 成功且无返回值。任务尚未取消时以 FT_CONFLICT 拒绝。目标绑定或临时文件身份变化时以 FT_CHANGED 拒绝。若以 FT_BUSY 拒绝，应等待原传输结束后重试。
 
-### [TransferClient](../platforms/harmony/transfer/Index.ets#L176)
+### [TransferClient](../platforms/harmony/transfer/Index.ets#L220)
 
 使用 new TransferClient() 创建客户端。多个客户端与队列共享 TransferScheduler 的并发预算。同一目录、scope 和任务 ID 标识同一任务。重复提交以 FT_BUSY 拒绝，名额不足时在原生层排队。仅支持 maxParts 为 0 的任务，分批传输请使用 ResumableTransfer。调用时复制目标和任务参数。仅在原生传输返回 FT_EXPIRED 后调用一次 renew，使用新凭证重试一次。续签期间仍占用任务和并发名额。续签异常以 FT_EXPIRED 拒绝，变更 endpoint、region、bucket 或 objectKey 时以 FT_CHANGED 拒绝。
 
@@ -127,7 +138,8 @@ subscribe(listener: (event: TransferProgressEvent) => void): () => void
 
 ```ts
 async upload(target: S3Target, fd: number, options: TransferOptions,
-    renew: () => Promise<S3Target>, onProgress?: (progress: TransferProgress) => void): Promise<TransferProgress>
+    renew: () => Promise<S3Target>, onProgress?: (progress: TransferProgress) => void,
+    onStateChange?: (state: TransferState) => void): Promise<TransferProgress>
 ```
 
 上传或继续上传普通文件。重试会重新打开任务库，复用已确认的分片。
@@ -137,6 +149,7 @@ async upload(target: S3Target, fd: number, options: TransferOptions,
 - `options`　任务标识和调度参数。maxParts 必须为 0，否则以 FT_INVALID 拒绝。
 - `renew`　返回同一存储目标及新临时凭证的异步回调。回调内请勿等待此实例关闭。
 - `onProgress`　可选的单任务回调。包含在途进度，续签时不会重复通知相同起点。
+- `onStateChange`　可选单文件状态回调。等待时通知 queued，获准后通知 running，续签时通知 retrying。
 
 **返回值**　Promise 返回最后一次原生调用的进度。客户端已关闭或关闭后无法继续续签、重试时以 FT_CLOSED 拒绝。
 
@@ -144,7 +157,8 @@ async upload(target: S3Target, fd: number, options: TransferOptions,
 
 ```ts
 async download(target: S3Target, destination: string, options: TransferOptions,
-    renew: () => Promise<S3Target>, onProgress?: (progress: TransferProgress) => void): Promise<TransferProgress>
+    renew: () => Promise<S3Target>, onProgress?: (progress: TransferProgress) => void,
+    onStateChange?: (state: TransferState) => void): Promise<TransferProgress>
 ```
 
 下载或继续下载对象，验证所有分段后在任务目录中发布文件。
@@ -154,6 +168,7 @@ async download(target: S3Target, destination: string, options: TransferOptions,
 - `options`　任务标识和调度参数。maxParts 必须为 0，否则以 FT_INVALID 拒绝。
 - `renew`　返回同一存储目标及新临时凭证的异步回调。回调内请勿等待此实例关闭。
 - `onProgress`　可选的单任务回调。包含在途进度，续签时不会重复通知相同起点。
+- `onStateChange`　可选单文件状态回调。等待时通知 queued，获准后通知 running，续签时通知 retrying。
 
 **返回值**　Promise 返回最后一次原生调用的进度。客户端已关闭或关闭后无法继续续签、重试时以 FT_CLOSED 拒绝。
 
@@ -167,7 +182,7 @@ close(): Promise<void>
 
 **返回值**　所有在途调用结束后 Promise 完成。重复调用返回同一个 Promise，已关闭的实例不能重新打开。
 
-### [TransferStore](../platforms/harmony/transfer/Index.ets#L367)
+### [TransferStore](../platforms/harmony/transfer/Index.ets#L428)
 
 查询和控制应用私有目录中的持久化任务，确认宿主已处理的成功结果。仅可更改活动任务的执行意图，重复设置同一意图不会重置进度。正在合并上传、发布下载文件或已成功的任务若收到暂停、恢复或取消请求，Promise 将以 FT_CONFLICT 拒绝。同一任务始终使用创建时的目录和 scope。scope 为非空稳定标识，最多 100 个 UTF-8 字节，应区分环境、租户和账号，不得包含凭证。参数无效或存储操作失败时 Promise 分别以FT_INVALID 或 FT_STORAGE_ERROR 拒绝。
 
@@ -325,7 +340,7 @@ static acknowledge(directory: string, scope: string, taskId: string): Promise<vo
 
 **返回值**　确认成功后 Promise 完成且无返回值，任务不存在或尚未成功时以 FT_CONFLICT 拒绝。
 
-### [TransferQueue](../platforms/harmony/transfer/Index.ets#L580)
+### [TransferQueue](../platforms/harmony/transfer/Index.ets#L649)
 
 使用 new TransferQueue() 创建内存队列。每个队列独享一个 TransferClient，按入队顺序启动任务。名额与其他实例共享，由 TransferScheduler 统一分配。某个方向已满时，另一方向仍可利用剩余名额。每个任务以目录、scope 和任务 ID 去重。重复排队或重复运行时以 FT_BUSY 拒绝。等待中的任务不写入数据库，进程退出后由宿主重新提交。已经开始的任务使用原有持久化断点。进度回调包含平均速度和预计剩余时间，成功仍以 completed 为准。
 
@@ -333,7 +348,8 @@ static acknowledge(directory: string, scope: string, taskId: string): Promise<vo
 
 ```ts
 upload(target: S3Target, fd: number, options: TransferOptions,
-    renew: () => Promise<S3Target>, onProgress?: (progress: TransferQueueProgress) => void): Promise<TransferProgress>
+    renew: () => Promise<S3Target>, onProgress?: (progress: TransferQueueProgress) => void,
+    onStateChange?: (state: TransferState) => void): Promise<TransferProgress>
 ```
 
 排队上传。凭证过期后由内置客户端按任务续签一次，续签期间保留并发名额。
@@ -343,6 +359,7 @@ upload(target: S3Target, fd: number, options: TransferOptions,
 - `options`　分片传输参数，maxParts 必须为 0。
 - `renew`　提供同一目标新授权的回调，需设置超时，回调内请勿等待队列关闭。
 - `onProgress`　可选进度回调，抛出的同步异常不影响任务。
+- `onStateChange`　可选单文件状态回调。撤回时通知 canceled，关闭等待任务时通知 closed。
 
 **返回值**　上传结果。排队期间被移除时以 FT_CANCELED 拒绝，队列已关闭时以 FT_CLOSED 拒绝。
 
@@ -350,7 +367,8 @@ upload(target: S3Target, fd: number, options: TransferOptions,
 
 ```ts
 download(target: S3Target, destination: string, options: TransferOptions,
-    renew: () => Promise<S3Target>, onProgress?: (progress: TransferQueueProgress) => void): Promise<TransferProgress>
+    renew: () => Promise<S3Target>, onProgress?: (progress: TransferQueueProgress) => void,
+    onStateChange?: (state: TransferState) => void): Promise<TransferProgress>
 ```
 
 排队下载，复用已有断点。仅成功发布后目标文件可用。
@@ -360,6 +378,7 @@ download(target: S3Target, destination: string, options: TransferOptions,
 - `options`　分片传输参数，maxParts 必须为 0。
 - `renew`　提供同一目标新授权的回调，需设置超时，回调内请勿等待队列关闭。
 - `onProgress`　可选进度回调，抛出的同步异常不影响任务。
+- `onStateChange`　可选单文件状态回调。撤回时通知 canceled，关闭等待任务时通知 closed。
 
 **返回值**　下载结果。排队期间被移除时以 FT_CANCELED 拒绝，队列已关闭时以 FT_CLOSED 拒绝。
 
@@ -400,7 +419,7 @@ close(): Promise<void>
 
 **返回值**　在途调用和任务查询结束后完成。重复关闭返回相同的 Promise。
 
-### [TransferScheduler](../platforms/harmony/transfer/Index.ets#L755)
+### [TransferScheduler](../platforms/harmony/transfer/Index.ets#L836)
 
 进程级原生调度器。所有分片任务、队列和桥接实例共享限制。常规使用只需 configure 和 stats，需要自行管理工作线程或跨语言控制时，按 claim、enqueue、ready、执行、finish、release 的顺序使用。
 
@@ -460,12 +479,14 @@ static claimDownload(options: TransferOptions, destination: string): number
 #### TransferScheduler.enqueue
 
 ```ts
-static enqueue(ticket: number): void
+static enqueue(ticket: number): boolean
 ```
 
 申请全局文件、方向与分片名额。同方向按入队顺序分配。
 
 - `ticket`　已创建的实例编号。
+
+**返回值**　当前任务在本次入队时需要等待返回 true，立即获准返回 false。两种情况均须再调用 ready。
 
 #### TransferScheduler.ready
 
@@ -511,7 +532,7 @@ static release(ticket: number): void
 
 - `ticket`　实例编号。
 
-### [TransferManager](../platforms/harmony/transfer/Index.ets#L862)
+### [TransferManager](../platforms/harmony/transfer/Index.ets#L944)
 
 内置等待队列与任务句柄。宿主负责提供可用授权以及原始文件。日志不保存凭证或文件内容。调用失败后用 list 查看待办记录，重新提供与原任务一致的参数并传入 restore 为 true。
 
@@ -519,7 +540,8 @@ static release(ticket: number): void
 
 ```ts
 static upload(target: S3Target, fd: number, options: TransferOptions,
-    onProgress?: (progress: TransferProgress) => void, restore: boolean = false): ManagedTask
+    onProgress?: (progress: TransferProgress) => void, restore: boolean = false,
+    onStateChange?: (state: TransferState) => void): ManagedTask
 ```
 
 创建或接管一个分片上传。
@@ -529,6 +551,7 @@ static upload(target: S3Target, fd: number, options: TransferOptions,
 - `options`　任务参数，maxParts 为 0，不传 ticket。
 - `onProgress`　可选进度回调。
 - `restore`　是否接管 list 中的任务。
+- `onStateChange`　可选单文件状态回调。恢复已暂停的任务时先通知 paused，恢复传输时重新参与调度。
 
 **返回值**　可暂停、恢复、取消和关闭的实例。
 
@@ -536,7 +559,8 @@ static upload(target: S3Target, fd: number, options: TransferOptions,
 
 ```ts
 static download(target: S3Target, destination: string, options: TransferOptions,
-    onProgress?: (progress: TransferProgress) => void, restore: boolean = false): ManagedTask
+    onProgress?: (progress: TransferProgress) => void, restore: boolean = false,
+    onStateChange?: (state: TransferState) => void): ManagedTask
 ```
 
 创建或接管一个分段下载。
@@ -546,6 +570,7 @@ static download(target: S3Target, destination: string, options: TransferOptions,
 - `options`　任务参数，maxParts 为 0，不传 ticket。
 - `onProgress`　可选进度回调。
 - `restore`　是否接管 list 中的任务。
+- `onStateChange`　可选单文件状态回调。恢复已暂停的任务时先通知 paused，恢复传输时重新参与调度。
 
 **返回值**　可暂停、恢复、取消和关闭的实例。
 
@@ -562,7 +587,7 @@ static list(directory: string, scope: string): Promise<QueueRecord[]>
 
 **返回值**　按首次入队顺序列出任务，不自动发起请求。
 
-### [TransferQueueProgress](../platforms/harmony/transfer/Index.ets#L513)
+### [TransferQueueProgress](../platforms/harmony/transfer/Index.ets#L574)
 
 排队任务的进度。按本轮新增的传输字节估算速度，包含在途字节。
 
@@ -573,7 +598,7 @@ static list(directory: string, scope: string): Promise<QueueRecord[]>
 | `bytesPerSecond` | `number \| null` | 从本次起点到当前的平均字节数每秒。首次通知、未新增字节或时间不足时为 null。 |
 | `remainingSeconds` | `number \| null` | 按平均速度估计的剩余整秒数，向上取整。无法估算或等待合并、发布时为 null，成功后为 0。 |
 
-### [ManagedTask](../platforms/harmony/transfer/Index.ets#L846)
+### [ManagedTask](../platforms/harmony/transfer/Index.ets#L928)
 
 一次托管任务的生命周期。每个控制命令独立完成，暂停不会结束 result。
 
@@ -687,7 +712,7 @@ static list(directory: string, scope: string): Promise<QueueRecord[]>
 | `direction` | `'upload' \| 'download'` | 上传或下载。 |
 | `progress` | `TransferProgress` | 本次通知对应的进度快照。 |
 
-### [TransferStats](../platforms/harmony/transfer/src/main/cpp/types/libfts3/Index.d.ts#L149)
+### [TransferStats](../platforms/harmony/transfer/src/main/cpp/types/libfts3/Index.d.ts#L151)
 
 当前进程内所有实例共享的调度统计。
 
@@ -1366,7 +1391,7 @@ ft_status ft_store_queue_remove(ft_store *store, const char *task_id);
 
 调用前为选项和进度结构体填写 struct_size 以及 FT_ABI_VERSION。进度仅在 FT_OK 时有效。completed 为 0 时可以再次调用同一接口继续执行。成功任务在宿主调用 ft_store_acknowledge() 前可通过 ft_store_pending() 查询。零字节对象请使用整文件接口。
 
-[`ft_s3_upload_fd`](#ft_s3_upload_fd) · [`ft_s3_upload_fd_observed`](#ft_s3_upload_fd_observed) · [`ft_s3_verify_upload_fd`](#ft_s3_verify_upload_fd) · [`ft_s3_download_file`](#ft_s3_download_file) · [`ft_s3_download_file_observed`](#ft_s3_download_file_observed) · [`ft_s3_cleanup_cancelled`](#ft_s3_cleanup_cancelled) · [`ft_scheduler_configure`](#ft_scheduler_configure) · [`ft_scheduler_configure_ex`](#ft_scheduler_configure_ex) · [`ft_scheduler_stats`](#ft_scheduler_stats) · [`ft_scheduler_claim`](#ft_scheduler_claim) · [`ft_scheduler_enqueue`](#ft_scheduler_enqueue) · [`ft_scheduler_on_ready`](#ft_scheduler_on_ready) · [`ft_scheduler_withdraw`](#ft_scheduler_withdraw) · [`ft_scheduler_finish`](#ft_scheduler_finish) · [`ft_scheduler_release`](#ft_scheduler_release)
+[`ft_s3_upload_fd`](#ft_s3_upload_fd) · [`ft_s3_upload_fd_observed`](#ft_s3_upload_fd_observed) · [`ft_s3_verify_upload_fd`](#ft_s3_verify_upload_fd) · [`ft_s3_download_file`](#ft_s3_download_file) · [`ft_s3_download_file_observed`](#ft_s3_download_file_observed) · [`ft_s3_cleanup_cancelled`](#ft_s3_cleanup_cancelled) · [`ft_scheduler_configure`](#ft_scheduler_configure) · [`ft_scheduler_configure_ex`](#ft_scheduler_configure_ex) · [`ft_scheduler_stats`](#ft_scheduler_stats) · [`ft_scheduler_claim`](#ft_scheduler_claim) · [`ft_scheduler_enqueue`](#ft_scheduler_enqueue) · [`ft_scheduler_enqueue_ex`](#ft_scheduler_enqueue_ex) · [`ft_scheduler_on_ready`](#ft_scheduler_on_ready) · [`ft_scheduler_withdraw`](#ft_scheduler_withdraw) · [`ft_scheduler_finish`](#ft_scheduler_finish) · [`ft_scheduler_release`](#ft_scheduler_release)
 
 ### [ft_progress_callback](../include/file_transfer_multipart.h#L64)
 
@@ -1381,7 +1406,7 @@ typedef void (*ft_progress_callback)(const ft_transfer_progress *progress, void 
 
 **说明**　分片传输中约每 200 毫秒采样，有变化就通知，无变化时约每秒补报原值。起点、分片确认、成功完成立即通知。进度展示用 transferred_bytes，断点用 confirmed_bytes。最后一片确认时 completed 仍为 0，只有合并或发布成功才为 1。请快速返回，禁止跨 C 边界抛异常。函数返回后不会再回调。
 
-### [ft_scheduler_callback](../include/file_transfer_multipart.h#L211)
+### [ft_scheduler_callback](../include/file_transfer_multipart.h#L219)
 
 ```c
 typedef void (*ft_scheduler_callback)(ft_status status, void *data);
@@ -1663,9 +1688,24 @@ ft_status ft_scheduler_enqueue(uint64_t ticket);
 
 - `ticket`（输入）　已创建或上一轮已结束的实例。
 
+<a id="ft_scheduler_enqueue_ex"></a>
+
+### [ft_scheduler_enqueue_ex](../include/file_transfer_multipart.h#L211)
+
+```c
+ft_status ft_scheduler_enqueue_ex(uint64_t ticket, uint32_t *queued);
+```
+
+入队并返回本次调度结果。通过 ft_scheduler_on_ready() 继续接收获准或撤回通知。
+
+- `ticket`（输入）　已创建或上一轮已结束的实例。
+- `queued`（输出）　不可为空。成功时 1 表示入队后仍在等待，0 表示立即获准。失败时置 0。
+
+**说明**　结果与派发在同一临界区内确定。任务随后可能已获准，请勿用此值代替就绪通知。
+
 <a id="ft_scheduler_on_ready"></a>
 
-### [ft_scheduler_on_ready](../include/file_transfer_multipart.h#L218)
+### [ft_scheduler_on_ready](../include/file_transfer_multipart.h#L226)
 
 ```c
 ft_status ft_scheduler_on_ready(uint64_t ticket, ft_scheduler_callback callback, void *data);
@@ -1679,7 +1719,7 @@ ft_status ft_scheduler_on_ready(uint64_t ticket, ft_scheduler_callback callback,
 
 <a id="ft_scheduler_withdraw"></a>
 
-### [ft_scheduler_withdraw](../include/file_transfer_multipart.h#L226)
+### [ft_scheduler_withdraw](../include/file_transfer_multipart.h#L234)
 
 ```c
 ft_status ft_scheduler_withdraw(uint64_t ticket);
@@ -1691,7 +1731,7 @@ ft_status ft_scheduler_withdraw(uint64_t ticket);
 
 <a id="ft_scheduler_finish"></a>
 
-### [ft_scheduler_finish](../include/file_transfer_multipart.h#L232)
+### [ft_scheduler_finish](../include/file_transfer_multipart.h#L240)
 
 ```c
 ft_status ft_scheduler_finish(uint64_t ticket);
@@ -1703,7 +1743,7 @@ ft_status ft_scheduler_finish(uint64_t ticket);
 
 <a id="ft_scheduler_release"></a>
 
-### [ft_scheduler_release](../include/file_transfer_multipart.h#L238)
+### [ft_scheduler_release](../include/file_transfer_multipart.h#L246)
 
 ```c
 ft_status ft_scheduler_release(uint64_t ticket);

@@ -209,6 +209,14 @@ FT_PUBLIC ft_status ft_scheduler_claim(const ft_transfer_options *options, uint3
 FT_PUBLIC ft_status ft_scheduler_enqueue(uint64_t ticket);
 
 /**
+ * @brief 入队并返回本次调度结果。通过 ft_scheduler_on_ready() 继续接收获准或撤回通知。
+ * @param[in] ticket 已创建或上一轮已结束的实例。
+ * @param[out] queued 不可为空。成功时 1 表示入队后仍在等待，0 表示立即获准。失败时置 0。
+ * @note 结果与派发在同一临界区内确定。任务随后可能已获准，请勿用此值代替就绪通知。
+ */
+FT_PUBLIC ft_status ft_scheduler_enqueue_ex(uint64_t ticket, uint32_t *queued);
+
+/**
  * @brief 可能同步或在任意工作线程触发。快速返回，不抛异常。在工作线程执行获准的传输。
  * @param[in] status FT_OK 表示分配成功，FT_CONFLICT 表示已撤回。
  * @param[in] data 注册时提供的上下文。

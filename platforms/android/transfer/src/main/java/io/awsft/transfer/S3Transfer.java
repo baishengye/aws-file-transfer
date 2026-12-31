@@ -1,6 +1,7 @@
 package io.awsft.transfer;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -173,7 +174,10 @@ public final class S3Transfer {
         public long ticket() { return ticket; }
 
         /** 进入全局队列，同方向保持入队顺序。未获得名额前不占用工作线程。 */
-        public void enqueue() { nativeStep(ticket, ENQUEUE); }
+        public void enqueue() { enqueueAndCheckQueued(); }
+
+        /** 入队并返回本次调度是否需要等待。返回 false 表示已获准，两个分支都需注册 ready。 */
+        public boolean enqueueAndCheckQueued() { return nativeStep(ticket, ENQUEUE); }
 
         /** 每轮注册一次。完成回调可在任意线程触发，耗时操作须用 thenApplyAsync 等派发。 */
         public CompletionStage<Void> ready() {
@@ -281,6 +285,67 @@ public final class S3Transfer {
         void onProgress(Progress progress);
     }
 
+    /**
+     * 单个文件的调度与传输状态。queued 仅在需要等待时发出，running 表示已获准执行。
+     * 其余通知包括 paused、retrying、completed、partial、failed、canceled 和 closed。
+     * 回调可能来自提交、控制或工作线程，请快速返回，避免同步等待传输。
+     */
+    @FunctionalInterface
+    public interface StateListener {
+        void onStateChange(String state);
+    }
+
+    // 同一线程的状态或进度回调中再次等待名额可能等待自己。
+    private static final ThreadLocal<Boolean> insideTransfer = new ThreadLocal<>();
+
+    static void notifyState(StateListener listener, String state) {
+        if (listener == null) return;
+        boolean outer = insideTransfer.get() == null;
+        if (outer) insideTransfer.set(true);
+        try {
+            listener.onStateChange(state);
+        } catch (RuntimeException ignored) {
+            // 观察者异常不改变任务结果，也不写入日志。
+        } finally {
+            if (outer) insideTransfer.remove();
+        }
+    }
+
+    // 在任务锁内按顺序登记事件，在锁外逐个派发。回调内暂停、取消或重新启动时，新事件排在当前事件后。
+    static final class Events {
+        private final ArrayDeque<Runnable> pending = new ArrayDeque<>();
+        private boolean delivering;
+
+        synchronized void add(Runnable action) { pending.add(action); }
+
+        void add(StateListener listener, String state) {
+            if (listener != null) add(() -> notifyState(listener, state));
+        }
+
+        void drain() {
+            synchronized (this) {
+                if (delivering) return;
+                delivering = true;
+            }
+            while (true) {
+                Runnable next;
+                synchronized (this) {
+                    next = pending.poll();
+                    if (next == null) {
+                        delivering = false;
+                        return;
+                    }
+                }
+                next.run();
+            }
+        }
+    }
+
+    static String outcome(Progress progress, Throwable failure) {
+        if (failure != null) return "FT_CLOSED".equals(failure.getMessage()) ? "closed" : "failed";
+        return progress.completed ? "completed" : "partial";
+    }
+
     /** 上传最多 8 MiB 的完整普通文件，支持空文件，不创建任务。 */
     public static Result put(Target target, int fd) {
         if (target == null) throw invalid();
@@ -306,6 +371,37 @@ public final class S3Transfer {
         return transfer(DOWNLOAD, target, -1, utf8(destination, 255), options, listener);
     }
 
+    /** 同步分片上传，同时观察进度和调度状态。传入 maxParts 时本轮可能以 partial 结束。 */
+    public static Progress upload(Target target, int fd, Options options, Listener listener, StateListener state) {
+        if (state == null) return upload(target, fd, options, listener);
+        return observed(target, fd, null, options, listener, state, true);
+    }
+
+    /** 同步分段下载，同时观察进度和调度状态。只有完成最终发布才通知 completed。 */
+    public static Progress download(Target target, String destination, Options options, Listener listener,
+                                    StateListener state) {
+        if (state == null) return download(target, destination, options, listener);
+        return observed(target, -1, destination, options, listener, state, false);
+    }
+
+    private static Progress observed(Target target, int fd, String destination, Options options, Listener listener,
+                                     StateListener state, boolean upload) {
+        if (insideTransfer.get() != null) throw new IllegalStateException("FT_BUSY");
+        Progress value;
+        try (Task task = upload ? Task.claimUpload(options, target) : Task.claimDownload(options, destination)) {
+            if (target == null) throw invalid();
+            if (task.enqueueAndCheckQueued()) notifyState(state, "queued");
+            task.ready().toCompletableFuture().join();
+            notifyState(state, "running");
+            value = upload ? task.upload(target, fd, listener) : task.download(target, listener);
+        } catch (RuntimeException | Error failure) {
+            notifyState(state, "failed");
+            throw failure;
+        }
+        notifyState(state, outcome(value, null));
+        return value;
+    }
+
     /** 仅核实合并结果未知的上传。宿主先确认对象归属和独占写入权。逐段只读核对，不再发送合并请求。 */
     public static Progress verifyUpload(Target target, int fd, Options options) {
         return transfer(VERIFY, target, fd, null, options, null);
@@ -328,8 +424,15 @@ public final class S3Transfer {
         if (target == null || options == null) throw invalid();
         boolean upload = operation == UPLOAD || operation == VERIFY;
         if (!Options.acceptsPartBytes(options.partBytes, upload)) throw invalid();
-        return nativeParts(operation, target.fields, target.expiration, fd, destination, options.fields,
-                options.partBytes, options.concurrency, options.maxParts, ticket, listener);
+        boolean data = operation == UPLOAD || operation == DOWNLOAD;
+        if (data && insideTransfer.get() != null) throw new IllegalStateException("FT_BUSY");
+        if (data) insideTransfer.set(true);
+        try {
+            return nativeParts(operation, target.fields, target.expiration, fd, destination, options.fields,
+                    options.partBytes, options.concurrency, options.maxParts, ticket, listener);
+        } finally {
+            if (data) insideTransfer.remove();
+        }
     }
 
     private static IllegalStateException invalid() {

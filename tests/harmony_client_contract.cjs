@@ -75,6 +75,7 @@ function scheduler() {
     enqueue(ticket) {
       tickets.get(ticket).signal = deferred();
       dispatch();
+      return !tickets.get(ticket).running;
     },
     ready(ticket) { return tickets.get(ticket).signal.promise; },
     withdraw(ticket) {
@@ -625,7 +626,7 @@ function managedFixture(execute) {
       tickets.set(++next, { config, direction, target })
       return next
     },
-    enqueue(ticket) { tickets.get(ticket).pending = deferred() },
+    enqueue(ticket) { tickets.get(ticket).pending = deferred(); return true },
     ready(ticket) { return tickets.get(ticket).pending.promise },
     finish(ticket) { tickets.get(ticket).pending = undefined; tickets.get(ticket).running = false },
     withdraw(ticket) {
@@ -697,7 +698,8 @@ test('获得名额后等待首个断点，暂停不结束实例，恢复后取�
     notify = report
     return attempt === 1 ? first.promise : second.promise
   })
-  const task = manager.download(target, 'file', options, value => events.push(value))
+  const states = []
+  const task = manager.download(target, 'file', options, value => events.push(value), false, state => states.push(state))
   await task.ready
   admit(1)
   await nextTurn()
@@ -722,6 +724,7 @@ test('获得名额后等待首个断点，暂停不结束实例，恢复后取�
   assert.deepEqual(calls.map(call => call.saved.ticket), [1, 1])
   assert.deepEqual(controls, ['pause', 'resume', 'cancel', 'cleanup'])
   assert.deepEqual(events, [{ confirmedBytes: '0' }])
+  assert.deepEqual(states, ['queued', 'running', 'paused', 'queued', 'running', 'canceled'])
   assert.deepEqual([tickets.size, journal.size], [0, 0])
 })
 
@@ -789,4 +792,139 @@ test('上传方向满额时下载可以继续，三参数与默认值可用', as
   await Promise.all([first, second, third])
   api.TransferScheduler.configure()
   assert.equal(await queue.upload(target, 1, { ...options, concurrency: 3 }, renew), result)
+})
+
+test('单文件立即获准时跳过 queued，续签前后依次发送 retrying 和 running，进度与状态相互独立', async () => {
+  for (const which of ['client', 'queue']) {
+    for (const method of ['upload', 'download']) {
+      const events = []
+      const env = fixture(async (attempt, progress) => {
+        progress({ transferredBytes: String(attempt), confirmedBytes: '0', completed: false })
+        if (attempt === 1) return expired()
+        return result
+      })
+      const job = env[which][method](target, method === 'upload' ? 8 : 'file.bin', options, async () => {
+        events.push('renew')
+        return fresh
+      }, e => events.push('progress-' + e.transferredBytes), state => {
+        events.push(state)
+        if (state === 'completed') events.push(env.api.TransferScheduler.stats().running)
+        throw Error('不影响传输')
+      })
+      assert.equal(await job, result)
+      assert.deepEqual(events, ['running', 'progress-1', 'retrying', 'renew', 'running', 'progress-2', 'completed', 0])
+      await env[which].close()
+    }
+  }
+})
+
+test('按文件报告实际排队，上传受方向上限阻挡时下载先执行，获得名额后才转入 running', async () => {
+  const gate = deferred()
+  const { api, client, queue } = fixture(() => gate.promise)
+  api.TransferScheduler.configure(8, 4, 32, 1, 2)
+  const active = client.upload(target, 1, options, renew)
+  const pendingEvents = [], immediateEvents = [], duplicateEvents = []
+  const pending = queue.upload({ ...target, objectKey: 'another' }, 2, other, renew, undefined, s => pendingEvents.push(s))
+  const immediate = client.download(target, 'other.bin', third, renew, undefined, s => immediateEvents.push(s))
+  await rejects(queue.download(target, 'dup.bin', other, renew, undefined, s => duplicateEvents.push(s)), 'FT_BUSY')
+  assert.deepEqual([pendingEvents, immediateEvents, duplicateEvents], [['queued'], ['running'], ['failed']])
+  gate.resolve(result)
+  await Promise.all([active, pending, immediate])
+  assert.deepEqual(pendingEvents, ['queued', 'running', 'completed'])
+  assert.deepEqual(immediateEvents, ['running', 'completed'])
+})
+
+test('队列等待通知中同步撤回或关闭，不会迟到运行或误报执行失败', async () => {
+  for (const action of ['cancel', 'close']) {
+    const gate = deferred(), events = []
+    const { client, queue, calls } = fixture(() => gate.promise)
+    const blocker = client.upload(target, 1, pair, renew)
+    let stop
+    const pending = queue.download(target, 'out', options, renew, undefined, state => {
+      events.push(state)
+      if (state === 'queued') {
+        stop = action === 'close' ? queue.close() : queue.cancelQueued(options.directory, options.scope, options.taskId)
+      }
+    })
+    await rejects(pending, action === 'close' ? 'FT_CLOSED' : 'FT_CANCELED')
+    assert.equal(await stop, action === 'close' ? undefined : true)
+    gate.resolve(result)
+    await blocker
+    assert.equal(calls.length, 1)
+    assert.deepEqual(events, ['queued', action === 'close' ? 'closed' : 'canceled'])
+  }
+})
+
+test('续签失败只有一个 failed，重试通知中关闭客户端后不再调用 renew', async () => {
+  for (const closing of [false, true]) {
+    const events = []
+    const { client } = fixture(expired)
+    let count = 0
+    const promise = client.upload(target, 2, options, async () => {
+      ++count
+      throw Error('凭证内容不能出现在状态里')
+    }, undefined, state => {
+      events.push(state)
+      if (closing && state === 'retrying') client.close()
+    })
+    await rejects(promise, closing ? 'FT_CLOSED' : 'FT_EXPIRED')
+    assert.equal(count, closing ? 0 : 1)
+    assert.deepEqual(events, ['running', 'retrying', closing ? 'closed' : 'failed'])
+  }
+})
+
+test('托管任务按顺序报告重入暂停、恢复待办、撤回和关闭，回调异常不影响状态机', async () => {
+  const { manager, tickets, admit } = managedFixture(async () => result)
+  const first = [], second = [], third = []
+  let paused
+  const task = manager.upload(target, 1, options, undefined, false, state => {
+    first.push(state)
+    if (state === 'queued') paused = task.pause()
+    throw Error('忽略观察者异常')
+  })
+  await task.ready
+  await paused
+  await task.pause()
+  await task.close()
+  await rejects(task.result, 'FT_CLOSED')
+  assert.deepEqual(first, ['queued', 'paused', 'closed'])
+  const resumed = manager.upload(fresh, 2, options, undefined, true, state => {
+    second.push(state)
+    if (state === 'completed') second.push(tickets.size)
+  })
+  await resumed.ready
+  assert.deepEqual(second, ['paused'])
+  await resumed.resume()
+  admit(2)
+  await resumed.result
+  assert.deepEqual(second, ['paused', 'queued', 'running', 'completed', 0])
+  const waiting = manager.download(target, 'sample.bin', other, undefined, false, state => third.push(state))
+  await waiting.ready
+  await waiting.cancel()
+  await rejects(waiting.result, 'FT_CANCELED')
+  assert.deepEqual(third, ['queued', 'canceled'])
+})
+
+test('直接分批传输由原生准入回调区分等待和运行，本轮片数用尽时返回 partial', async () => {
+  const { api, s3 } = fixture(async () => result)
+  const events = []
+  const partial = { completed: false }
+  s3.upload = async (_target, _fd, _options, _ca, progress, admission) => {
+    admission(true)
+    await nextTurn()
+    admission(false)
+    progress(partial)
+    return partial
+  }
+  s3.download = async (_target, _name, _options, _ca, progress, admission) => {
+    admission(false)
+    progress(result)
+    return result
+  }
+  const listener = state => events.push(state)
+  const progress = () => events.push('progress')
+  await api.ResumableTransfer.upload(target, 1, { ...options, maxParts: 1 }, progress, listener)
+  await api.ResumableTransfer.download(target, 'file', other, progress, listener)
+  assert.deepEqual(events, ['queued', 'running', 'progress', 'partial', 'running', 'progress', 'completed'])
+  await rejects(api.ResumableTransfer.download(target, 'file', other, progress, 42), 'FT_INVALID')
 })

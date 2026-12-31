@@ -697,7 +697,13 @@ int main(int argc, char** argv) {
             opt.task_id = name.c_str();
             EXPECT(ft_scheduler_claim(&opt, i < 3 ? FT_UPLOAD : FT_DOWNLOAD, target.endpoint, target.bucket,
                                       name.c_str(), name.c_str(), &ids[i]), FT_OK);
-            EXPECT(ft_scheduler_enqueue(ids[i]), FT_OK);
+            // 第三个上传受方向上限约束，后续下载可直接运行，第十个任务受总上限约束。
+            uint32_t waiting = 99;
+            EXPECT(ft_scheduler_enqueue_ex(ids[i], nullptr), FT_INVALID);
+            EXPECT(ft_scheduler_enqueue_ex(ids[i], &waiting), FT_OK);
+            CHECK(waiting == (i == 2 || i == 9 ? 1u : 0u));
+            EXPECT(ft_scheduler_enqueue_ex(ids[i], &waiting), FT_BUSY);
+            CHECK(waiting == 0);
             EXPECT(ft_scheduler_on_ready(ids[i], [](ft_status rc, void* data) {
                 CHECK(rc == FT_OK);
                 ++*static_cast<int*>(data);
@@ -812,7 +818,9 @@ int main(int argc, char** argv) {
         EXPECT(ft_scheduler_withdraw(b), FT_OK);
         CHECK(second == FT_CONFLICT && third == FT_OK);
         stats(2, 0, 2);
-        EXPECT(ft_scheduler_enqueue(b), FT_OK);
+        uint32_t again = 0;
+        EXPECT(ft_scheduler_enqueue_ex(b, &again), FT_OK);
+        CHECK(again == 1);
         EXPECT(ft_scheduler_release(c), FT_OK);
         stats(1, 1, 1);
         opt.scheduler_ticket = a;
@@ -830,6 +838,8 @@ int main(int argc, char** argv) {
         EXPECT(ft_scheduler_release(a), FT_OK);
         EXPECT(ft_scheduler_release(b), FT_OK);
         EXPECT(ft_scheduler_enqueue(a), FT_NOT_FOUND);
+        EXPECT(ft_scheduler_enqueue_ex(a, &again), FT_NOT_FOUND);
+        CHECK(again == 0);
         stats(0, 0, 0);
     } else if (action == "legacy-options") {
         opt.struct_size = offsetof(ft_transfer_options, scheduler_ticket);

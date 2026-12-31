@@ -4,6 +4,44 @@ import native, { TransferSnapshot, QueueRecord } from 'libftcore.so';
 import s3, { S3Target, S3Result, SmallObjectProgress, TransferOptions, TransferProgress, TransferProgressEvent, TransferStats } from 'libfts3.so';
 export { TransferSnapshot, QueueRecord, S3Target, S3Result, SmallObjectProgress, TransferOptions, TransferProgress, TransferProgressEvent, TransferStats };
 
+/** 单个文件的可见状态。partial 表示达到本轮片数上限，调用方仍需继续传输。 */
+export type TransferState = 'queued' | 'running' | 'paused' | 'retrying' | 'partial' |
+  'completed' | 'failed' | 'canceled' | 'closed';
+
+type StateListener = (state: TransferState) => void;
+
+function reportState(listener: StateListener | undefined, state: TransferState): void {
+  if (listener === undefined) return;
+  try {
+    listener(state);
+  } catch {
+    // 状态观察者的同步异常不影响本轮传输，不记录可能含业务信息的异常文本。
+  }
+}
+
+function failureState(error: Error): TransferState {
+  if (error.message === 'FT_CANCELED') return 'canceled';
+  if (error.message === 'FT_CLOSED') return 'closed';
+  return 'failed';
+}
+
+// 等原生调用退出并释放名额后通知结果。退订进度、分片确认或字节数达到总量都不代表成功。
+function observeResult(pending: Promise<TransferProgress>, listener?: StateListener): Promise<TransferProgress> {
+  if (listener === undefined) return pending;
+  return pending.then((value: TransferProgress): TransferProgress => {
+    reportState(listener, value.completed ? 'completed' : 'partial');
+    return value;
+  }, (error: Error): TransferProgress => {
+    reportState(listener, failureState(error));
+    throw error;
+  });
+}
+
+function observeAdmission(listener?: StateListener): ((queued: boolean) => void) | undefined {
+  if (listener === undefined) return undefined;
+  return (queued: boolean): void => reportState(listener, queued ? 'queued' : 'running');
+}
+
 // 只使用系统信任的 CA 目录，调用方无法通过传输参数关闭证书校验。
 function systemCA(): string {
   try {
@@ -93,11 +131,14 @@ export class ResumableTransfer {
    * 直到任务完成前应保持源内容不变。
    * @param options 持久化任务标识、分片大小、并发数及本次调用的片数上限。
    * @param onProgress 可选回调。transferredBytes 含在途字节，confirmedBytes 只含已确认的分片。同步异常不改变传输结果，Promise 结束后不再调用。
+   * @param onStateChange 可选单文件状态回调。实际等待时通知 queued，获准后通知 running，分批未完成时通知 partial。
    * @returns Promise 返回本次调用结束时的进度。已过期的凭证会导致 FT_EXPIRED，源文件变化会导致 FT_CHANGED。
    */
   static upload(target: S3Target, fd: number, options: TransferOptions,
-    onProgress?: (progress: TransferProgress) => void): Promise<TransferProgress> {
-    return s3.upload(target, fd, options, systemCA(), onProgress);
+    onProgress?: (progress: TransferProgress) => void, onStateChange?: (state: TransferState) => void): Promise<TransferProgress> {
+    if (onStateChange !== undefined && typeof onStateChange !== 'function') return Promise.reject(new Error('FT_INVALID'));
+    const pending = s3.upload(target, fd, options, systemCA(), onProgress, observeAdmission(onStateChange));
+    return observeResult(pending, onStateChange);
   }
 
   /**
@@ -122,12 +163,15 @@ export class ResumableTransfer {
    * 不能为单点、双点或以 .ft- 开头。续传时使用原文件名。
    * @param options 持久化任务标识、分片大小、并发数及本次调用的片数上限。
    * @param onProgress 可选回调。transferredBytes 含在途字节，confirmedBytes 只含已确认的分片。同步异常不改变传输结果，Promise 结束后不再调用。
+   * @param onStateChange 可选单文件状态回调。实际等待时通知 queued，获准后通知 running，分批未完成时通知 partial。
    * @returns Promise 返回本次调用结束时的进度。对象版本变化时以 FT_CHANGED 拒绝，目标已存在时以
    * FT_CONFLICT 拒绝，参数不合法时以 FT_INVALID 拒绝。
    */
   static download(target: S3Target, destination: string, options: TransferOptions,
-    onProgress?: (progress: TransferProgress) => void): Promise<TransferProgress> {
-    return s3.download(target, destination, options, systemCA(), onProgress);
+    onProgress?: (progress: TransferProgress) => void, onStateChange?: (state: TransferState) => void): Promise<TransferProgress> {
+    if (onStateChange !== undefined && typeof onStateChange !== 'function') return Promise.reject(new Error('FT_INVALID'));
+    const pending = s3.download(target, destination, options, systemCA(), onProgress, observeAdmission(onStateChange));
+    return observeResult(pending, onStateChange);
   }
 
   /**
@@ -241,14 +285,18 @@ export class TransferClient {
    * @param options 任务标识和调度参数。maxParts 必须为 0，否则以 FT_INVALID 拒绝。
    * @param renew 返回同一存储目标及新临时凭证的异步回调。回调内请勿等待此实例关闭。
    * @param onProgress 可选的单任务回调。包含在途进度，续签时不会重复通知相同起点。
+   * @param onStateChange 可选单文件状态回调。等待时通知 queued，获准后通知 running，续签时通知 retrying。
    * @returns Promise 返回最后一次原生调用的进度。客户端已关闭或关闭后无法继续续签、重试时以 FT_CLOSED 拒绝。
    */
   async upload(target: S3Target, fd: number, options: TransferOptions,
-    renew: () => Promise<S3Target>, onProgress?: (progress: TransferProgress) => void): Promise<TransferProgress> {
-    if (onProgress !== undefined && typeof onProgress !== 'function') throw new Error('FT_INVALID');
+    renew: () => Promise<S3Target>, onProgress?: (progress: TransferProgress) => void,
+    onStateChange?: (state: TransferState) => void): Promise<TransferProgress> {
+    if ((onProgress !== undefined && typeof onProgress !== 'function') ||
+      (onStateChange !== undefined && typeof onStateChange !== 'function')) throw new Error('FT_INVALID');
     const report = this.observe('upload', onProgress);
-    return this.transfer(target, options, undefined, renew, (current: S3Target, saved: TransferOptions) =>
-      ResumableTransfer.upload(current, fd, saved, (progress: TransferProgress) => report(saved, progress)));
+    const pending = this.transfer(target, options, undefined, renew, (current: S3Target, saved: TransferOptions) =>
+      ResumableTransfer.upload(current, fd, saved, (progress: TransferProgress) => report(saved, progress)), onStateChange);
+    return observeResult(pending, onStateChange);
   }
 
   /**
@@ -258,14 +306,18 @@ export class TransferClient {
    * @param options 任务标识和调度参数。maxParts 必须为 0，否则以 FT_INVALID 拒绝。
    * @param renew 返回同一存储目标及新临时凭证的异步回调。回调内请勿等待此实例关闭。
    * @param onProgress 可选的单任务回调。包含在途进度，续签时不会重复通知相同起点。
+   * @param onStateChange 可选单文件状态回调。等待时通知 queued，获准后通知 running，续签时通知 retrying。
    * @returns Promise 返回最后一次原生调用的进度。客户端已关闭或关闭后无法继续续签、重试时以 FT_CLOSED 拒绝。
    */
   async download(target: S3Target, destination: string, options: TransferOptions,
-    renew: () => Promise<S3Target>, onProgress?: (progress: TransferProgress) => void): Promise<TransferProgress> {
-    if (onProgress !== undefined && typeof onProgress !== 'function') throw new Error('FT_INVALID');
+    renew: () => Promise<S3Target>, onProgress?: (progress: TransferProgress) => void,
+    onStateChange?: (state: TransferState) => void): Promise<TransferProgress> {
+    if ((onProgress !== undefined && typeof onProgress !== 'function') ||
+      (onStateChange !== undefined && typeof onStateChange !== 'function')) throw new Error('FT_INVALID');
     const report = this.observe('download', onProgress);
-    return this.transfer(target, options, destination, renew, (current: S3Target, saved: TransferOptions) =>
-      ResumableTransfer.download(current, destination, saved, (progress: TransferProgress) => report(saved, progress)));
+    const pending = this.transfer(target, options, destination, renew, (current: S3Target, saved: TransferOptions) =>
+      ResumableTransfer.download(current, destination, saved, (progress: TransferProgress) => report(saved, progress)), onStateChange);
+    return observeResult(pending, onStateChange);
   }
 
   /**
@@ -302,7 +354,8 @@ export class TransferClient {
 
   private async transfer(target: S3Target, options: TransferOptions, destination: string | undefined,
     renew: () => Promise<S3Target>,
-    send: (current: S3Target, saved: TransferOptions) => Promise<TransferProgress>): Promise<TransferProgress> {
+    send: (current: S3Target, saved: TransferOptions) => Promise<TransferProgress>,
+    onStateChange?: StateListener): Promise<TransferProgress> {
     this.requireOpen();
     let original: S3Target;
     let saved: TransferOptions;
@@ -319,13 +372,17 @@ export class TransferClient {
     let owned: number | undefined;
     try {
       // 内存队列在提交时已经占用任务与目标。直接使用客户端时同样先占用，直到续签和重试完全结束。
+      let queued = false;
       if (saved.ticket === undefined) {
         owned = claimTarget(original, saved, destination);
-        TransferScheduler.enqueue(owned);
+        queued = TransferScheduler.enqueue(owned);
       }
       const ticket = saved.ticket ?? owned;
       if (ticket === undefined) throw new Error('FT_INTERNAL');
-      await TransferScheduler.ready(ticket);
+      const ready = TransferScheduler.ready(ticket);
+      if (queued) reportState(onStateChange, 'queued');
+      await ready;
+      reportState(onStateChange, 'running');
       const config = copyOptions(saved, ticket);
       try {
         return await send(original, config);
@@ -338,6 +395,9 @@ export class TransferClient {
           throw error as Error;
         }
       }
+      this.requireOpen();
+      reportState(onStateChange, 'retrying');
+      // 回调内可能已关闭客户端，不能再发起续签。
       this.requireOpen();
       let next: S3Target;
       try {
@@ -352,6 +412,7 @@ export class TransferClient {
         throw new Error('FT_CHANGED');
       }
       // 第二次过期直接返回给宿主，等待重试完成再释放名额。
+      reportState(onStateChange, 'running');
       return await send(next, config);
     } finally {
       if (owned !== undefined) TransferScheduler.release(owned);
@@ -570,6 +631,14 @@ function claimTarget(target: S3Target, options: TransferOptions, destination?: s
     : TransferScheduler.claimDownload(options, destination);
 }
 
+// 队列统一处理撤回、关闭和释放后的结果，客户端只向外转发执行与续签，避免撤回时误报 failed。
+function forwardAttempt(listener?: StateListener): StateListener | undefined {
+  if (listener === undefined) return undefined;
+  return (state: TransferState): void => {
+    if (state === 'running' || state === 'retrying') reportState(listener, state);
+  };
+}
+
 interface QueueEntry {
   options: TransferOptions;
   ticket: number;
@@ -598,12 +667,16 @@ export class TransferQueue {
    * @param options 分片传输参数，maxParts 必须为 0。
    * @param renew 提供同一目标新授权的回调，需设置超时，回调内请勿等待队列关闭。
    * @param onProgress 可选进度回调，抛出的同步异常不影响任务。
+   * @param onStateChange 可选单文件状态回调。撤回时通知 canceled，关闭等待任务时通知 closed。
    * @returns 上传结果。排队期间被移除时以 FT_CANCELED 拒绝，队列已关闭时以 FT_CLOSED 拒绝。
    */
   upload(target: S3Target, fd: number, options: TransferOptions,
-    renew: () => Promise<S3Target>, onProgress?: (progress: TransferQueueProgress) => void): Promise<TransferProgress> {
-    return this.enqueue(target, options, undefined, renew, onProgress, (saved: S3Target, config: TransferOptions) =>
-      this.client.upload(saved, fd, config, renew, onProgress === undefined ? undefined : measureProgress(onProgress)));
+    renew: () => Promise<S3Target>, onProgress?: (progress: TransferQueueProgress) => void,
+    onStateChange?: (state: TransferState) => void): Promise<TransferProgress> {
+    return this.enqueue(target, options, undefined, renew, onProgress, onStateChange,
+      (saved: S3Target, config: TransferOptions) =>
+        this.client.upload(saved, fd, config, renew, onProgress === undefined ? undefined : measureProgress(onProgress),
+          forwardAttempt(onStateChange)));
   }
 
   /**
@@ -613,13 +686,16 @@ export class TransferQueue {
    * @param options 分片传输参数，maxParts 必须为 0。
    * @param renew 提供同一目标新授权的回调，需设置超时，回调内请勿等待队列关闭。
    * @param onProgress 可选进度回调，抛出的同步异常不影响任务。
+   * @param onStateChange 可选单文件状态回调。撤回时通知 canceled，关闭等待任务时通知 closed。
    * @returns 下载结果。排队期间被移除时以 FT_CANCELED 拒绝，队列已关闭时以 FT_CLOSED 拒绝。
    */
   download(target: S3Target, destination: string, options: TransferOptions,
-    renew: () => Promise<S3Target>, onProgress?: (progress: TransferQueueProgress) => void): Promise<TransferProgress> {
-    return this.enqueue(target, options, destination, renew, onProgress, (saved: S3Target, config: TransferOptions) =>
-      this.client.download(saved, destination, config, renew,
-        onProgress === undefined ? undefined : measureProgress(onProgress)));
+    renew: () => Promise<S3Target>, onProgress?: (progress: TransferQueueProgress) => void,
+    onStateChange?: (state: TransferState) => void): Promise<TransferProgress> {
+    return this.enqueue(target, options, destination, renew, onProgress, onStateChange,
+      (saved: S3Target, config: TransferOptions) =>
+        this.client.download(saved, destination, config, renew, onProgress === undefined ? undefined : measureProgress(onProgress),
+          forwardAttempt(onStateChange)));
   }
 
   /**
@@ -710,8 +786,10 @@ export class TransferQueue {
 
   private enqueue(target: S3Target, options: TransferOptions, destination: string | undefined,
     renew: () => Promise<S3Target>, onProgress: ((progress: TransferQueueProgress) => void) | undefined,
+    onStateChange: StateListener | undefined,
     start: (saved: S3Target, config: TransferOptions) => Promise<TransferProgress>): Promise<TransferProgress> {
-    const pending = this.run(target, options, destination, renew, onProgress, start);
+    if (onStateChange !== undefined && typeof onStateChange !== 'function') return Promise.reject(new Error('FT_INVALID'));
+    const pending = observeResult(this.run(target, options, destination, renew, onProgress, onStateChange, start), onStateChange);
     // 批量关闭时宿主可能仍在等待前一个任务，保留原 Promise 的拒绝语义。
     pending.catch(() => {});
     return pending;
@@ -719,6 +797,7 @@ export class TransferQueue {
 
   private async run(target: S3Target, options: TransferOptions, destination: string | undefined,
     renew: () => Promise<S3Target>, onProgress: ((progress: TransferQueueProgress) => void) | undefined,
+    onStateChange: StateListener | undefined,
     start: (saved: S3Target, config: TransferOptions) => Promise<TransferProgress>): Promise<TransferProgress> {
     this.requireOpen();
     let saved: S3Target;
@@ -738,8 +817,10 @@ export class TransferQueue {
     const entry: QueueEntry = { options: config, ticket: ticket };
     this.entries.push(entry);
     try {
-      TransferScheduler.enqueue(ticket);
+      const queued = TransferScheduler.enqueue(ticket);
       entry.result = start(saved, copyOptions(config, ticket));
+      // 先保存排队操作并注册原生就绪通知，回调内即可安全撤回或关闭。
+      if (queued) reportState(onStateChange, 'queued');
       return await entry.result;
     } catch (error) {
       if (entry.reason !== undefined) throw new Error(entry.reason);
@@ -803,9 +884,10 @@ export class TransferScheduler {
   /**
    * 申请全局文件、方向与分片名额。同方向按入队顺序分配。
    * @param ticket 已创建的实例编号。
+   * @returns 当前任务在本次入队时需要等待返回 true，立即获准返回 false。两种情况均须再调用 ready。
    */
-  static enqueue(ticket: number): void {
-    s3.enqueue(ticket);
+  static enqueue(ticket: number): boolean {
+    return s3.enqueue(ticket);
   }
 
   /**
@@ -871,11 +953,13 @@ export class TransferManager {
    * @param options 任务参数，maxParts 为 0，不传 ticket。
    * @param onProgress 可选进度回调。
    * @param restore 是否接管 list 中的任务。
+   * @param onStateChange 可选单文件状态回调。恢复已暂停的任务时先通知 paused，恢复传输时重新参与调度。
    * @returns 可暂停、恢复、取消和关闭的实例。
    */
   static upload(target: S3Target, fd: number, options: TransferOptions,
-    onProgress?: (progress: TransferProgress) => void, restore: boolean = false): ManagedTask {
-    return new ManagedSession(options).open(target, fd, undefined, onProgress, restore);
+    onProgress?: (progress: TransferProgress) => void, restore: boolean = false,
+    onStateChange?: (state: TransferState) => void): ManagedTask {
+    return new ManagedSession(options, onStateChange).open(target, fd, undefined, onProgress, restore);
   }
 
   /**
@@ -885,12 +969,14 @@ export class TransferManager {
    * @param options 任务参数，maxParts 为 0，不传 ticket。
    * @param onProgress 可选进度回调。
    * @param restore 是否接管 list 中的任务。
+   * @param onStateChange 可选单文件状态回调。恢复已暂停的任务时先通知 paused，恢复传输时重新参与调度。
    * @returns 可暂停、恢复、取消和关闭的实例。
    */
   static download(target: S3Target, destination: string, options: TransferOptions,
-    onProgress?: (progress: TransferProgress) => void, restore: boolean = false): ManagedTask {
+    onProgress?: (progress: TransferProgress) => void, restore: boolean = false,
+    onStateChange?: (state: TransferState) => void): ManagedTask {
     if (typeof destination !== 'string') throw new Error('FT_INVALID');
-    return new ManagedSession(options).open(target, -1, destination, onProgress, restore);
+    return new ManagedSession(options, onStateChange).open(target, -1, destination, onProgress, restore);
   }
 
   /**
@@ -925,9 +1011,20 @@ class ManagedSession {
     this.reject = reject;
   });
 
-  constructor(options: TransferOptions) {
+  private onStateChange?: StateListener;
+  private lastState?: TransferState;
+
+  constructor(options: TransferOptions, onStateChange?: StateListener) {
+    if (onStateChange !== undefined && typeof onStateChange !== 'function') throw new Error('FT_INVALID');
+    this.onStateChange = onStateChange;
     this.options = copyOptions(options);
     if (this.options.maxParts !== 0 || !validConcurrency(this.options.concurrency) || options.ticket !== undefined) throw new Error('FT_INVALID');
+  }
+
+  private state(value: TransferState): void {
+    if (value === this.lastState) return;
+    this.lastState = value;
+    reportState(this.onStateChange, value);
   }
 
   open(target: S3Target, fd: number, destination: string | undefined,
@@ -989,17 +1086,19 @@ class ManagedSession {
       }
       if (this.paused && !row.paused) await TransferStore.queuePause(o.directory, o.scope, o.taskId, true);
     }
-    if (!this.paused) this.start();
+    if (this.paused) this.state('paused');
+    else this.start();
   }
 
   private start(): void {
     const o = this.options;
-    TransferScheduler.enqueue(this.ticket);
+    const queued = TransferScheduler.enqueue(this.ticket);
     let signal: () => void = () => {};
     this.first = new Promise<void>((resolve) => { signal = () => resolve(); });
     const attempt = this.execute(signal);
     this.current = attempt;
     attempt.then(signal, signal);
+    if (queued) this.state('queued');
     // 旧执行轮次的完成回调可能晚于恢复命令。只允许当前轮次结束这个任务。
     attempt.then((value: TransferProgress) => this.serial(async () => {
       if (this.current !== attempt) return;
@@ -1017,6 +1116,7 @@ class ManagedSession {
   private async execute(signal: () => void): Promise<TransferProgress> {
     try {
       await TransferScheduler.ready(this.ticket);
+      this.state('running');
       const target = this.target;
       if (!target) throw new Error('FT_CLOSED');
       const o = this.options;
@@ -1060,6 +1160,7 @@ class ManagedSession {
     this.paused = true;
     if (!cancel) {
       await TransferStore.queuePause(o.directory, o.scope, o.taskId, true);
+      this.state('paused');
       return;
     }
     try {
@@ -1101,6 +1202,9 @@ class ManagedSession {
     this.fd = -1;
     if (this.ticket) TransferScheduler.release(this.ticket);
     this.ticket = 0;
+    if (value) this.state(value.completed ? 'completed' : 'partial');
+    else if (error) this.state(failureState(error));
+    this.onStateChange = undefined;
     if (value && this.resolve) this.resolve(value);
     else if (error && this.reject) this.reject(error);
   }

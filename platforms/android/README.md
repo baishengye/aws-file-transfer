@@ -36,6 +36,38 @@ Gradle 默认把 32 位和 64 位的 `libawsft.so` 打进同一个 AAR。CMake �
 
 旧接口 `TransferQueue.recoverable` 只查找已入库且可继续的分片任务，`TransferQueue` 的等待项随进程退出而消失。需要恢复等待项时使用下文的 `ManagedTask`。通过 `AndroidSource` 接管已授权的完整只读文件，等 Future 完成再关闭。当前明确拒绝管道及容器子区间，不会自动复制文件。真实提供者的授权与撤权验证留到 P1。
 
+### 单个文件的状态回调
+
+上传和下载都支持在进度监听器后追加 `S3Transfer.StateListener`。每个文件传入独立的监听器，闭包内保留业务任务 ID。原有签名仍可直接使用。
+
+```java
+TransferQueue queue = new TransferQueue();
+S3Transfer.StateListener state = value -> {
+    // 通过 taskId 找到界面上的文件行，切回主线程更新状态。
+};
+Future<S3Transfer.Progress> upload = queue.upload(target, fd, plan, renew, sample -> {
+    // 这里只更新字节数、速度和预计时间。
+}, state);
+// 下载使用 queue.download(target, "report.zip", plan, renew, listener, state)。
+// 待任务结束后再关闭队列。队列关闭会撤回等待中的任务。
+```
+
+| 状态 | 触发条件 |
+| --- | --- |
+| `queued` | 本次入队时没有可用名额。能立即运行的任务跳过该状态 |
+| `running` | 已获准执行，在首个字节进度前通知。此时可能仍在打开文件、计算指纹 |
+| `paused` | 托管任务暂停或恢复到暂停状态。执行中的任务退出该轮传输后通知 |
+| `retrying` | 队列检测授权过期，开始续签重试，或托管任务上次失败后再次启动。底层 HTTP 的单次重试不单独通知 |
+| `completed` | 上传完成合并或下载完成发布，进度结果中的 `completed` 为真 |
+| `partial` | 同步分批接口达到 `maxParts` 后正常结束本轮，仍有分片未传输 |
+| `failed` | 本轮执行失败，具体原因从异常取得 |
+| `canceled` | 排队被撤回，或托管任务取消并完成清理 |
+| `closed` | 显式关闭未完成实例，或关闭队列导致请求无法继续 |
+
+同步方法 `S3Transfer.upload`、`S3Transfer.download` 也可在进度参数后传入状态监听器。托管任务可在 `ManagedTask.upload`、`ManagedTask.download` 的 `restore` 参数后传入监听器，或者用 `job.start(progress, state)` 设置。后续 `start(progress)` 沿用已设置的监听器。自动释放已成功或已取消的实例时不会额外通知 `closed`。
+
+状态通知在提交、控制或工作线程派发，请快速返回。监听器抛出的运行时异常不影响任务。回调内请勿同步等待同一个队列的任务，可异步提交控制操作。低层接口 `S3Transfer.Task.enqueueAndCheckQueued()` 直接返回入队时是否等待，配合 `ready()` 可观察实际获准时刻，无需轮询全局统计。
+
 ### 全局并发与持久化任务
 
 同一进程内的分片上传、分段下载共用调度器，覆盖 `ManagedTask`、`TransferQueue` 和直接调用的 `S3Transfer.upload`、`S3Transfer.download`。默认最多同时执行 2 个文件，每个文件最多 2 片，同时分配的分片请求名额最多 2 个。空闲时调用 `S3Transfer.configure()` 可恢复默认值。实例未释放时修改返回 `FT_BUSY`，参数越界返回 `FT_INVALID`。

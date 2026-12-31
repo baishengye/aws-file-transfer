@@ -20,13 +20,14 @@ STUB = r"""
 #include <initializer_list>
 #include <jni.h>
 
-ft_status ft_s3_upload_fd_observed(const ft_s3_target* t, int, const ft_transfer_options*,
+ft_status ft_s3_upload_fd_observed(const ft_s3_target* t, int, const ft_transfer_options* options,
                                   ft_progress_callback cb, void* data, ft_transfer_progress* out) {
     out->total_bytes = 13;
     out->confirmed_bytes = out->transferred_bytes = 5;
     if (cb) cb(out, data);
     if (!strcmp(t->session_token, "expired")) return FT_EXPIRED;
     if (!strcmp(t->session_token, "denied")) return FT_S3_FAILED;
+    if (options->max_parts) return FT_OK;
     // 在途进度可重复或回退。即使总传输量不变，分片确认也必须独立送达。
     for (unsigned n : {8u, 8u, 5u, 10u}) {
         out->transferred_bytes = n;
@@ -340,7 +341,74 @@ public final class QueueCheck {
         }
     }
 
+    static void states() throws Exception {
+        S3Transfer.configure(1, 1, 1);
+        TransferQueue queue = new TransferQueue();
+        List<String> events = new CopyOnWriteArrayList<>();
+        try {
+            Future<Progress> resumed;
+            try (Task busy = Task.claimUpload(plan("hold", 1), object("hold"))) {
+                assert !busy.enqueueAndCheckQueued();
+                // queued 内重入撤回，不能在队列锁中执行回调或发送迟到的 running。
+                Future<Progress> canceled = queue.upload(OK, 0, plan("withdraw", 1), null, null, state -> {
+                    assert !Thread.holdsLock(queue);
+                    events.add(state);
+                    if (state.equals("queued")) assert queue.cancelQueued("/sandbox", "x", "withdraw");
+                });
+                assert canceled.isCancelled();
+                assert events.equals(Arrays.asList("queued", "canceled")) : events;
+                events.clear();
+                resumed = queue.download(EXPIRED, "fresh", plan("renew", 1), () -> {
+                    assert events.get(events.size() - 1).equals("retrying");
+                    return OK;
+                }, sample -> {
+                    assert events.get(events.size() - 1).equals("running");
+                }, state -> {
+                    assert !Thread.holdsLock(queue);
+                    events.add(state);
+                    throw new IllegalStateException("listener");
+                });
+                assert events.equals(Arrays.asList("queued")) : events;
+            }
+            assert resumed.get(3, TimeUnit.SECONDS).completed;
+            assert events.equals(Arrays.asList("queued", "running", "retrying", "running", "completed")) : events;
+            events.clear();
+            failure(queue.upload(target("denied"), 0, plan("bad", 1), null, null, events::add), "FT_S3_FAILED");
+            assert events.equals(Arrays.asList("running", "failed")) : events;
+            events.clear();
+            try (Task busy = Task.claimUpload(plan("hold", 1), object("hold"))) {
+                busy.enqueue();
+                Future<Progress> pending = queue.download(OK, "close", plan("close", 1), null, null, events::add);
+                queue.close().get(3, TimeUnit.SECONDS);
+                failure(pending, "FT_CLOSED");
+                assert events.equals(Arrays.asList("queued", "closed")) : events;
+                events.clear();
+                // 验证同步 API 的入队由真实调度结果决定，回调发生在实际执行之前。
+                CountDownLatch waiting = new CountDownLatch(1);
+                CompletableFuture<Progress> direct = CompletableFuture.supplyAsync(() ->
+                    S3Transfer.download(OK, "direct", plan("direct", 1), null, state -> {
+                        events.add(state);
+                        if (state.equals("queued")) waiting.countDown();
+                    }));
+                await(waiting);
+                assert !direct.isDone() && events.equals(Arrays.asList("queued"));
+                busy.finish();
+                assert direct.get(3, TimeUnit.SECONDS).completed;
+                assert events.equals(Arrays.asList("queued", "running", "completed")) : events;
+            }
+            events.clear();
+            Options batch = new Options("/sandbox", "x", "batch", 5242880, 1, 1);
+            assert !S3Transfer.upload(OK, 0, batch, null, events::add).completed;
+            assert events.equals(Arrays.asList("running", "partial")) : events;
+            assert S3Transfer.stats().running == 0 && S3Transfer.stats().waiting == 0;
+        } finally {
+            queue.close().get(3, TimeUnit.SECONDS);
+            S3Transfer.configure();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        states();
         limits();
         global();
         fifo();

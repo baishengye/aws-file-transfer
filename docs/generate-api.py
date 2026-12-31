@@ -61,6 +61,15 @@ def arkts():
     source = path.read_text()
     yield "## HarmonyOS ArkTS"
     yield "从 `aws-s3-file-transfer` 导入以下类和类型。完整示例见[接入说明](../platforms/harmony/README.md)。"
+    # 同步导出字符串联合类型，使回调参数的所有合法状态都能从 API 页面直接查到。
+    aliases = list(re.finditer(BLOCK + r"export type (\w+) = ([^;]+);", source, re.S))
+    if len(aliases) != len(re.findall(r"^export type ", source, re.M)):
+        raise ValueError("ArkTS 类型别名缺少注释或声明格式发生变化")
+    for alias in aliases:
+        comment, name, values = alias.groups()
+        yield heading(name, path, source, alias.start())
+        yield f"```ts\nexport type {name} = {values};\n```"
+        yield render(comment)
     count = 0
     for cls in re.finditer(BLOCK + r"export class (\w+) \{(.*?)\n\}", source, re.S):
         comment, name, body = cls.groups()

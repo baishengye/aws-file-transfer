@@ -81,7 +81,11 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_io_awsft_transfer_S3Transfer_nativeStep(JNIEnv* env, jclass, jlong ticket, jint action) noexcept {
     // 与 S3Transfer.Task 中的常量一一对应。只有撤回失败表示正常的状态竞争。
     switch (action) {
-        case 0: return check(env, ft_scheduler_enqueue(ticket));
+        case 0: {
+            // 名额可能在下一次查询之前已归还。读取同一次调度中的真实入队结果。
+            uint32_t queued = 0;
+            return check(env, ft_scheduler_enqueue_ex(ticket, &queued)) && queued != 0;
+        }
         case 1: return ft_scheduler_withdraw(ticket) == FT_OK;
         case 2: return check(env, ft_scheduler_finish(ticket));
         case 3: {

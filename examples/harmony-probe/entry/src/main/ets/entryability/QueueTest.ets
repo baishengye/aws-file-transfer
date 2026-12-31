@@ -1,6 +1,6 @@
 import { fileIo } from '@kit.CoreFileKit';
 import { S3Target, TransferOptions, TransferProgress, TransferQueue,
-  TransferQueueProgress, TransferStore, TransferManager, TransferScheduler } from 'aws-s3-file-transfer';
+  TransferQueueProgress, TransferState, TransferStore, TransferManager, TransferScheduler } from 'aws-s3-file-transfer';
 import { compareFiles, multipartTest } from './MultipartTest';
 import s3probe from 'libs3probe.so';
 
@@ -102,11 +102,17 @@ async function verifyWaiting(directory: string, run: string, restore: boolean): 
   const blocker = TransferScheduler.claimDownload(plan(directory, run + '-block'), 'block.bin');
   TransferScheduler.enqueue(blocker);
   await TransferScheduler.ready(blocker);
-  const waiting = TransferManager.download(target, 'waiting.bin', a, undefined, restore);
+  const waitingEvents: string[] = [];
+  const pausedEvents: string[] = [];
+  const waiting = TransferManager.download(target, 'waiting.bin', a, undefined, restore,
+    (s: TransferState): void => { waitingEvents.push(s); });
   await waiting.ready;
-  const paused = TransferManager.download(target, 'paused.bin', b, undefined, restore);
+  const paused = TransferManager.download(target, 'paused.bin', b, undefined, restore,
+    (s: TransferState): void => { pausedEvents.push(s); });
   await paused.ready;
   if (!restore) await paused.pause();
+  if (waitingEvents.join(',') !== 'queued' ||
+    pausedEvents.join(',') !== (restore ? 'paused' : 'queued,paused')) return false;
   const stats = TransferScheduler.stats();
   if (stats.running !== 1 || stats.reservedRequests !== 1 || stats.waiting !== 1) return false;
   // 暂停归还并发名额，但不允许另一个任务接管同一个写入目标。
@@ -123,6 +129,8 @@ async function verifyWaiting(directory: string, run: string, restore: boolean): 
   await waiting.cancel();
   await paused.cancel();
   if (!await canceled(waiting.result) || !await canceled(paused.result)) return false;
+  if (waitingEvents.join(',') !== 'queued,canceled' ||
+    pausedEvents.join(',') !== 'paused,queued,canceled') return false;
   TransferScheduler.release(blocker);
   TransferScheduler.configure(2, 2, 2);
   return (await TransferManager.list(directory, SCOPE)).length === 0 &&
@@ -150,17 +158,25 @@ async function exercise(queue: TransferQueue, filesDir: string, run: string, dir
     const renew = async (): Promise<S3Target> => { throw new Error('FT_EXPIRED'); };
     const uploads: TransferQueueProgress[] = [];
     const downloads: TransferQueueProgress[] = [];
+    const upStates: string[] = [];
+    const downStates: string[] = [];
+    const skipStates: string[] = [];
     let overlapped = false;
     // 续传只剩两片，在快速本地服务上两片同时发完可能没有中间速度样本。
     // 保留每个任务请求的并发 2，限制总名额为 1。验证原生限额生效，并确保有非末片的进度可核验。
     TransferScheduler.configure(2, 2, 1);
     const sending = queue.upload(target, fixture.source, up, renew,
-      (p: TransferQueueProgress): void => { uploads.push(p); });
+      (p: TransferQueueProgress): void => {
+        if (upStates.join(',') !== 'running') overlapped = true;
+        uploads.push(p);
+      }, (s: TransferState): void => { upStates.push(s); });
     const receiving = queue.download(target, 'download.bin', down, renew, (p: TransferQueueProgress): void => {
       if (uploads.length === 0 || !uploads[uploads.length - 1].completed) overlapped = true;
+      if (downStates.join(',') !== 'queued,running') overlapped = true;
       downloads.push(p);
-    });
-    const removed = canceled(queue.download(target, 'cancel.bin', skip, renew));
+    }, (s: TransferState): void => { downStates.push(s); });
+    const removed = canceled(queue.download(target, 'cancel.bin', skip, renew, undefined,
+      (s: TransferState): void => { skipStates.push(s); }));
     const work = Promise.all([sending, receiving]);
     const state = TransferScheduler.stats();
     const stopped = queue.cancelQueued(directory, SCOPE, skip.taskId);
@@ -168,6 +184,9 @@ async function exercise(queue: TransferQueue, filesDir: string, run: string, dir
     if (!await stopped || !await removed || fileIo.listFileSync(directory).includes('cancel.bin')) {
       return 'FAIL step=queue_cancel';
     }
+    // 每个文件独立校验。获得名额才允许进度，等待中撤回的文件不能触发 running。
+    if (upStates.join(',') !== 'running,completed' || downStates.join(',') !== 'queued,running,completed' ||
+      skipStates.join(',') !== 'queued,canceled') return 'FAIL step=queue_states';
     if (state.running !== 1 || state.waiting !== 2 || state.reservedRequests !== 1) return 'FAIL step=queue_slots';
     if (overlapped || !results[0].completed || results[0].reusedParts !== 1 || results[0].transferredParts !== 2 ||
       !results[1].completed || results[1].transferredParts !== 3) return 'FAIL step=queue_order';

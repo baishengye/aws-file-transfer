@@ -1,5 +1,5 @@
 import { fileIo } from '@kit.CoreFileKit';
-import { ResumableTransfer, S3Target, TransferClient, TransferOptions, TransferProgress, TransferProgressEvent,
+import { ResumableTransfer, S3Target, TransferClient, TransferOptions, TransferProgress, TransferProgressEvent, TransferState,
   TransferStore } from 'aws-s3-file-transfer';
 import s3probe from 'libs3probe.so';
 import { compareFiles, inFlightUpdate } from './MultipartTest';
@@ -87,13 +87,16 @@ async function runFaults(client: TransferClient, source: number, filesDir: strin
   const unsubscribe = client.subscribe((event: TransferProgressEvent): void => {
     notifications.push(event);
   });
+  const states: string[] = [];
   const active = client.download(expired, 'renewed.bin', paired, renew,
-    (value: TransferProgress): void => { direct.push(value); });
+    (value: TransferProgress): void => { direct.push(value); },
+    (state: TransferState): void => { states.push(state); });
   // 客户端可并发处理不同任务。重复提交同一任务才会触发 FT_BUSY，换目标文件也不能绕开。
   const competing = await rejected(client.download(expired, 'duplicate.bin', paired, renew));
   const conflict = await rejected(client.download(expired, 'renewed.bin', options(directory, run, 'extra', 1), renew));
   if (conflict !== 'FT_CONFLICT') return 'FAIL step=fault_conflict';
   const renewed = await active;
+  if (states.join(',') !== 'running,retrying,running,completed') return 'FAIL step=fault_states';
   // 记录实际通知数，包含分片内的进度，退订后两条通道都不能再收到通知。
   const delivered = notifications.length;
   unsubscribe();

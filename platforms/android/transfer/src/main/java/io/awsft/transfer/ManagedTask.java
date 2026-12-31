@@ -1,6 +1,7 @@
 package io.awsft.transfer;
 
 import io.awsft.transfer.S3Transfer.Listener;
+import io.awsft.transfer.S3Transfer.StateListener;
 import io.awsft.transfer.S3Transfer.Options;
 import io.awsft.transfer.S3Transfer.Progress;
 import io.awsft.transfer.S3Transfer.Target;
@@ -38,20 +39,35 @@ public final class ManagedTask implements AutoCloseable {
     private Target target;
     private Object round;
     private CompletableFuture<Void> firstProgress;
-    private boolean executing, paused, canceled;
+    private boolean executing, paused, canceled, retry;
+    private final S3Transfer.Events events = new S3Transfer.Events();
+    private StateListener state;
 
     /** 登记分片上传。宿主保持 fd 可读且内容不变，直到任务完成或关闭。 */
     public static ManagedTask upload(Target target, int fd, Options options, boolean restore) {
+        return upload(target, fd, options, restore, null);
+    }
+
+    /** 观察整个上传实例，恢复到暂停状态时立即收到 paused。 */
+    public static ManagedTask upload(Target target, int fd, Options options, boolean restore, StateListener state) {
         if (fd < 0) throw error("FT_FILE_ERROR");
-        return new ManagedTask(target, fd, null, options, restore);
+        return new ManagedTask(target, fd, null, options, restore, state);
     }
 
     /** 登记分段下载。destination 是任务目录下的单个文件名。 */
     public static ManagedTask download(Target target, String destination, Options options, boolean restore) {
-        return new ManagedTask(target, -1, destination, options, restore);
+        return download(target, destination, options, restore, null);
     }
 
-    private ManagedTask(Target target, int fd, String destination, Options options, boolean restore) {
+    /** 观察整个下载实例，可在首次启动之前接收暂停、取消和关闭状态。 */
+    public static ManagedTask download(Target target, String destination, Options options, boolean restore,
+                                        StateListener state) {
+        return new ManagedTask(target, -1, destination, options, restore, state);
+    }
+
+    private ManagedTask(Target target, int fd, String destination, Options options, boolean restore,
+                        StateListener state) {
+        this.state = state;
         if (target == null || options == null || options.maxParts() != 0) throw error("FT_INVALID");
         this.target = target;
         this.fd = fd;
@@ -86,6 +102,7 @@ public final class ManagedTask implements AutoCloseable {
             task.close();
             throw failure;
         }
+        if (paused) S3Transfer.notifyState(state, "paused");
     }
 
     /** 等待首个请求时可能还没有分片断点，此时只有待办日志。 */
@@ -107,29 +124,45 @@ public final class ManagedTask implements AutoCloseable {
     }
 
     /** 启动或显式恢复。每次返回本轮结果，暂停或取消导致本轮以 FT_CONFLICT 结束。 */
-    public synchronized CompletionStage<Progress> start(Listener listener) {
-        requireOpen();
-        if (round != null) throw error("FT_BUSY");
-        if (canceled) throw error("FT_CONFLICT");
-        if (paused) {
-            Snapshot row = snapshot();
-            if (row != null && row.intent == TransferStore.PAUSE) TransferStore.resume(directory, scope, taskId);
-            TransferStore.queuePause(directory, scope, taskId, false);
-            paused = false;
-        }
+    public CompletionStage<Progress> start(Listener listener) {
+        return start(listener, null);
+    }
+
+    /** 启动时可设置或替换本实例的状态监听器。传入 null 时沿用之前的监听器。 */
+    public CompletionStage<Progress> start(Listener listener, StateListener observer) {
+        CompletableFuture<Void> submitted = new CompletableFuture<>();
         Object token = new Object();
-        task.enqueue();
-        round = token;
-        try {
-            CompletionStage<Progress> work = task.ready().handleAsync(
-                    (ignored, error) -> run(token, listener, error), WORKERS);
-            // 返回独立的观察阶段，调用方取消观察不能跳过名额归还和待办清理。
-            return work.thenApply(value -> value);
-        } catch (RuntimeException | Error failure) {
-            round = null;
-            task.finish();
-            throw failure;
+        CompletionStage<Void> ready;
+        synchronized (this) {
+            requireOpen();
+            if (round != null) throw error("FT_BUSY");
+            if (canceled) throw error("FT_CONFLICT");
+            if (paused) {
+                Snapshot row = snapshot();
+                if (row != null && row.intent == TransferStore.PAUSE) TransferStore.resume(directory, scope, taskId);
+                TransferStore.queuePause(directory, scope, taskId, false);
+                paused = false;
+            }
+            boolean queued = task.enqueueAndCheckQueued();
+            try {
+                ready = task.ready();
+            } catch (RuntimeException | Error failure) {
+                task.finish();
+                throw failure;
+            }
+            round = token;
+            if (observer != null) state = observer;
+            if (retry) events.add(state, "retrying");
+            retry = false;
+            if (queued) events.add(state, "queued");
+            // 包括在状态回调中恢复的任务，必须等到本轮排队通知发出才允许执行。
+            events.add(() -> submitted.complete(null));
         }
+        events.drain();
+        CompletionStage<Progress> work = submitted.thenCompose(ignored -> ready).handleAsync(
+                (ignored, error) -> run(token, listener, error), WORKERS);
+        // 返回独立的观察阶段，调用方取消观察不能跳过名额归还和待办清理。
+        return work.thenApply(value -> value);
     }
 
     private Progress run(Object token, Listener listener, Throwable admissionError) {
@@ -143,9 +176,13 @@ public final class ManagedTask implements AutoCloseable {
         Progress result = null;
         try {
             if (admissionError != null) throw error("FT_CONFLICT");
+            S3Transfer.notifyState(state, "running");
             Listener report = progress -> {
                 // 首个进度在分片断点落盘之后、派发第一批分片之前触发。
                 if (!first.isDone()) first.complete(null);
+                synchronized (this) {
+                    if (paused || canceled) return;
+                }
                 if (listener != null) listener.onProgress(progress);
             };
             result = fd >= 0 ? task.upload(target, fd, report) : task.download(target, report);
@@ -157,11 +194,22 @@ public final class ManagedTask implements AutoCloseable {
                     firstProgress = null;
                     round = null;
                     task.finish();
-                    if (canceled) cleanCanceled();
-                    else if (result != null && result.completed) complete();
+                    try {
+                        if (canceled) cleanCanceled();
+                        else if (result != null && result.completed) complete("completed");
+                        else if (paused) events.add(state, "paused");
+                        else {
+                            retry = result == null;
+                            events.add(state, retry ? "failed" : "partial");
+                        }
+                    } catch (RuntimeException failure) {
+                        events.add(state, "failed");
+                        throw failure;
+                    }
                 }
             } finally {
                 // 鉴权、源文件或网络错误也可能在创建任务行之前提前结束。
+                events.drain();
                 if (!first.isDone()) first.complete(null);
             }
         }
@@ -176,39 +224,52 @@ public final class ManagedTask implements AutoCloseable {
     /** 提交取消意图。与 pauseWhenReady 一样，可以紧接 start 调用，无需轮询。 */
     public CompletionStage<Void> cancelWhenReady() { return stopWhenReady(true); }
 
-    private synchronized CompletionStage<Void> stopWhenReady(boolean discard) {
-        Object token = round;
-        CompletableFuture<Void> ready = executing ? firstProgress : CompletableFuture.completedFuture(null);
-        return ready.thenRun(() -> {
-            synchronized (this) {
-                if (round != null && round != token) throw error("FT_CONFLICT");
-                if (discard) cancel();
-                else pause();
-            }
-        }).thenApply(value -> value);
+    private CompletionStage<Void> stopWhenReady(boolean discard) {
+        CompletionStage<Void> control;
+        synchronized (this) {
+            Object token = round;
+            CompletableFuture<Void> ready = executing ? firstProgress : CompletableFuture.completedFuture(null);
+            // 尚未投递时，在同一临界区完成撤回，避免工作线程在判断完成与撤回之间进入指纹计算。
+            control = ready.thenRun(() -> {
+                synchronized (this) {
+                    if (round != null && round != token) throw error("FT_CONFLICT");
+                    stopLocked(discard);
+                }
+            });
+        }
+        return control.whenComplete((value, failure) -> events.drain()).thenApply(value -> value);
     }
 
     /** 暂停并保留待办。若刚开始计算文件身份尚未建立断点，返回 FT_NOT_FOUND，可在首次进度后重试。 */
-    public synchronized void pause() {
-        requireOpen();
-        if (canceled) throw error("FT_CONFLICT");
-        Snapshot row = snapshot();
-        if (row == null && executing) throw error("FT_NOT_FOUND");
-        if (row != null && row.intent != TransferStore.PAUSE) TransferStore.pause(directory, scope, taskId);
-        paused = true;
-        withdrawIdle();
-        TransferStore.queuePause(directory, scope, taskId, true);
+    public void pause() {
+        synchronized (this) { stopLocked(false); }
+        events.drain();
     }
 
     /** 保存取消意图。正在执行时由本轮工作线程在传输退出后清理，空闲时会同步清理。 */
-    public synchronized void cancel() {
+    public void cancel() {
+        synchronized (this) { stopLocked(true); }
+        events.drain();
+    }
+
+    private void stopLocked(boolean discard) {
         requireOpen();
+        if (!discard && canceled) throw error("FT_CONFLICT");
         Snapshot row = snapshot();
         if (row == null && executing) throw error("FT_NOT_FOUND");
-        if (row != null && row.intent != TransferStore.CANCEL) TransferStore.cancel(directory, scope, taskId);
-        canceled = true;
-        withdrawIdle();
-        if (!executing) cleanCanceled();
+        if (discard) {
+            if (row != null && row.intent != TransferStore.CANCEL) TransferStore.cancel(directory, scope, taskId);
+            canceled = true;
+            withdrawIdle();
+            if (!executing) cleanCanceled();
+        } else {
+            if (row != null && row.intent != TransferStore.PAUSE) TransferStore.pause(directory, scope, taskId);
+            withdrawIdle();
+            TransferStore.queuePause(directory, scope, taskId, true);
+            if (!executing && !paused) events.add(state, "paused");
+            paused = true;
+            retry = false;
+        }
     }
 
     private void withdrawIdle() {
@@ -220,12 +281,19 @@ public final class ManagedTask implements AutoCloseable {
 
     private void cleanCanceled() {
         if (snapshot() != null) S3Transfer.cleanup(target, options);
-        complete();
+        complete("canceled");
     }
 
-    private void complete() {
+    private void complete(String outcome) {
         TransferStore.queueRemove(directory, scope, taskId);
-        close();
+        release(outcome);
+    }
+
+    private void release(String outcome) {
+        task.close();
+        target = null;
+        events.add(state, outcome);
+        state = null;
     }
 
     private void requireOpen() {
@@ -237,11 +305,13 @@ public final class ManagedTask implements AutoCloseable {
     }
 
     /** 关闭实例，保留未完成待办。正在执行时返回 FT_BUSY，应先暂停并等待本轮退出。 */
-    @Override public synchronized void close() {
-        if (target == null) return;
-        if (executing) throw error("FT_BUSY");
-        withdrawIdle();
-        task.close();
-        target = null;
+    @Override public void close() {
+        synchronized (this) {
+            if (target == null) return;
+            if (executing) throw error("FT_BUSY");
+            withdrawIdle();
+            release("closed");
+        }
+        events.drain();
     }
 }

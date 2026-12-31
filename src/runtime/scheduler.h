@@ -167,7 +167,7 @@ public:
         return FT_OK;
     }
 
-    ft_status enqueue(uint64_t ticket) {
+    ft_status enqueue(uint64_t ticket, uint32_t* queued = nullptr) {
         Batch batch;
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -180,6 +180,8 @@ public:
             job.order = ++nextOrder;
             job.state = State::Waiting;
             dispatch(batch);
+            // 在调度锁内只读取这一份任务的结果，不能由全局等待数推断单个文件的状态。
+            if (queued) *queued = job.state == State::Waiting ? 1u : 0u;
         }
         batch.deliver();
         return FT_OK;
@@ -348,6 +350,11 @@ ft_status ft_scheduler_claim(const ft_transfer_options* options, uint32_t direct
 }
 ft_status ft_scheduler_enqueue(uint64_t ticket) {
     return ft::schedule::guarded([&] { return ft::schedule::shared().enqueue(ticket); });
+}
+ft_status ft_scheduler_enqueue_ex(uint64_t ticket, uint32_t* queued) {
+    if (!queued) return FT_INVALID;
+    *queued = 0;
+    return ft::schedule::guarded([&] { return ft::schedule::shared().enqueue(ticket, queued); });
 }
 ft_status ft_scheduler_on_ready(uint64_t ticket, ft_scheduler_callback callback, void* data) {
     return ft::schedule::shared().listen(ticket, {callback, data});

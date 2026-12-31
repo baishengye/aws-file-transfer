@@ -78,6 +78,7 @@ PROBE = r"""
 import io.awsft.transfer.*;
 import io.awsft.transfer.S3Transfer.*;
 import java.util.concurrent.*;
+import java.util.*;
 
 public final class ManagedCheck {
     static final String ACCOUNT = "独立🌱";
@@ -104,19 +105,30 @@ public final class ManagedCheck {
         directory = args[0];
         S3Transfer.configure(1, 1, 1);
         Target remote = target("file", "current");
+        List<String> states = new CopyOnWriteArrayList<>();
         if (args.length == 1) {
             // 第一个 JVM 在文件尚未获得名额时退出，既没有分片断点也没有落盘文件位置。
             Task busy = Task.claimUpload(plan("busy"), remote);
             busy.enqueue();
             await(busy.ready());
             ManagedTask first = ManagedTask.download(remote, "out", plan("下载📄"), false);
-            CompletionStage<Progress> previous = first.start(null);
-            first.pause();
+            // 等待中的任务允许在通知内部暂停。旧一轮的就绪事件不能影响恢复后的状态。
+            CompletionStage<Progress> previous = first.start(null, state -> {
+                assert !Thread.holdsLock(first);
+                states.add(state);
+                if (states.size() == 1) first.pause();
+            });
+            assert states.equals(Arrays.asList("queued", "paused")) : states;
             CompletionStage<Progress> resumed = first.start(null);
             rejected("FT_CONFLICT", previous);
             assert S3Transfer.stats().waiting == 1;
             first.pause();
             rejected("FT_CONFLICT", resumed);
+            assert states.equals(Arrays.asList("queued", "paused", "queued", "paused")) : states;
+            first.close();
+            assert states.get(states.size() - 1).equals("closed");
+            reject("FT_BUSY", () -> ManagedTask.download(remote, "out", plan("下载📄"), false));
+            ManagedTask restored = ManagedTask.download(remote, "out", plan("下载📄"), true);
             reject("FT_CONFLICT", () -> Task.claimDownload(plan("other"), "out"));
             ManagedTask second = ManagedTask.download(remote, "other", plan("b"), false);
             second.start(null);
@@ -130,20 +142,30 @@ public final class ManagedCheck {
         reject("FT_CONFLICT", () -> ManagedTask.upload(remote, 0, plan("b"), true));
         reject("FT_BUSY", () -> ManagedTask.download(remote, "other", plan("b"), false));
         reject("FT_NOT_FOUND", () -> ManagedTask.download(remote, "other", plan("missing"), true));
-        try (ManagedTask second = ManagedTask.download(remote, "other", plan("b"), true)) {
+        try (ManagedTask second = ManagedTask.download(remote, "other", plan("b"), true, states::add)) {
             second.cancel();
+            assert states.equals(Arrays.asList("canceled")) : states;
+            states.clear();
             reject("FT_CLOSED", () -> second.start(null));
         }
-        try (ManagedTask first = ManagedTask.download(target("file", "expired"), "out", plan("下载📄"), true)) {
+        try (ManagedTask first = ManagedTask.download(target("file", "expired"), "out", plan("下载📄"), true,
+                states::add)) {
             rejected("FT_EXPIRED", first.start(null));
             reject("FT_CHANGED", () -> first.renew(target("other", "updated")));
             first.renew(remote);
             assert await(first.start(null)).completed;
+            assert states.equals(Arrays.asList("paused", "running", "failed", "retrying", "running", "completed")) : states;
+            states.clear();
         }
         assert TransferStore.queueList(directory, ACCOUNT).length == 0;
         try (ManagedTask task = ManagedTask.upload(remote, 0, plan("slow"), false)) {
-            CompletionStage<Progress> running = task.start(null);
+            CompletionStage<Progress> running = task.start(null, state -> {
+                assert !Thread.holdsLock(task);
+                states.add(state);
+                throw new RuntimeException("observer");
+            });
             gate(false);
+            assert states.equals(Arrays.asList("running")) : states;
             reject("FT_BUSY", task::close);
             CompletionStage<Void> paused = task.pauseWhenReady();
             assert !paused.toCompletableFuture().isDone();
@@ -154,6 +176,7 @@ public final class ManagedCheck {
             assert TransferStore.queueList(directory, ACCOUNT)[0].paused;
             rejected("FT_CONFLICT", task.start(value -> task.cancel()));
             assert TransferStore.get(directory, ACCOUNT, "slow").intent == TransferStore.CANCEL;
+            assert states.equals(Arrays.asList("running", "paused", "running", "canceled")) : states;
         }
         assert TransferStore.queueList(directory, ACCOUNT).length == 0;
         S3Transfer.configure(2, 2, 2);

@@ -1,6 +1,6 @@
 # 原生多文件调度与重启恢复
 
-0.2.1 的 Android、HarmonyOS、iOS SDK 共用一份 C++ 调度逻辑和 SQLite 待办表。独立应用直接链接对应的 AAR、HAR 或 XCFramework 即可使用全部功能。调度器随 SDK 加载，应用无需安装 React Native 或提供业务数据库。
+0.3.0 的 Android、HarmonyOS、iOS SDK 共用一份 C++ 调度逻辑和 SQLite 待办表。独立应用直接链接对应的 AAR、HAR 或 XCFramework 即可使用全部功能。调度器随 SDK 加载，应用无需安装 React Native 或提供业务数据库。
 
 ## 选择入口
 
@@ -27,7 +27,17 @@ ft_status status = ft_scheduler_configure_ex(8, 2, 8, 6, 4);
 
 同一方向按入队顺序派发。某个方向达到上限后，另一方向可继续。两个方向都可以派发时，较早排队的任务优先。若它需要 2 个请求名额而只剩 1 个，后来的任务会等它先获准。
 
-`ft_scheduler_on_ready` 可通知底层调用方任务已经获准运行。此时可能还在打开文件或计算指纹。上传与下载的进度回调只报告传输数据，不发出排队或开始运行的状态事件。队列总数也无法确定某个文件是否在等待。
+### 单个文件的状态与进度
+
+Android 使用 `S3Transfer.StateListener`，HarmonyOS 使用末尾可选参数 `onStateChange`，iOS 在启动前设置 `AWSFTManagedTask.onStateChange`。三端的托管上传和下载均可订阅。独立分片调用、暂停及关闭语义见上方各平台的接口说明。
+
+- `queued` 表示本次入队未取得名额。能立即启动的文件直接进入 `running`。此时可能还在打开文件或计算指纹，进度回调稍后才会收到首个字节样本。
+- `paused` 表示保留了可恢复的任务。恢复时重新竞争名额。具有自动续签能力的接口会在续签时报告 `retrying`，重发时报告 `running`。单个 HTTP 请求的内部重试不会产生文件级状态。
+- `completed` 表示文件传输成功。`partial` 表示调用方设置了片数上限且本次只完成一部分。`failed`、`canceled`、`closed` 分别表示本轮失败、取消和关闭。错误详情和回执仍通过原返回值取得。
+
+使用 C API 时，`ft_scheduler_enqueue_ex(ticket, &queued)` 与派发在同一把锁下记录结果。成功且 `queued == 1` 时才通知排队。两种结果都应注册一次 `ft_scheduler_on_ready`，只在收到 `FT_OK` 后执行传输。`FT_CONFLICT` 表示等待被撤回，由调用方根据暂停、取消或关闭意图确定状态。旧的 `ft_scheduler_enqueue` 调用保持兼容。
+
+### 写入互斥
 
 | 检查项 | 行为 |
 | --- | --- |

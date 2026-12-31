@@ -53,6 +53,39 @@ async function uploadBatch(directory: string, taskId: string, target: S3Target,
 
 下载调用 `ResumableTransfer.download(target, 'report.bin', options)`，请另用下载任务 ID。SDK 先固定长度和带引号的 ETag，再使用条件 Range 请求。区间同步落盘后才能确认，所有区间完成后原子发布到 `options.directory`，遇到同名目标拒绝覆盖。不要修改或替换 SDK 的 `.ft-*` 临时文件。上传结果标识为 ETag，下载结果标识为目标文件名。ETag 用于版本约束，不能作为通用内容摘要。
 
+### 单个文件的状态回调
+
+分片上传和分段下载可以通过最后一个可选参数 `onStateChange` 接收本文件的状态。回调在 ArkTS 线程执行，只传入一个 `TransferState` 字符串。用每个文件的 `scope` 和 `taskId` 关联界面行。`ready` 表示托管任务已登记，此时可能仍在等待名额。`TransferScheduler.stats()` 返回进程内的汇总数量。
+
+```ts
+import { ManagedTask, S3Target, TransferManager, TransferOptions, TransferState } from 'aws-s3-file-transfer'
+
+function downloadReport(target: S3Target, options: TransferOptions,
+  update: (scope: string, taskId: string, state: TransferState) => void): ManagedTask {
+  const scope = options.scope
+  const taskId = options.taskId
+  return TransferManager.download(target, 'report.bin', options, undefined, false,
+    (state: TransferState): void => update(scope, taskId, state))
+}
+```
+
+| 状态 | 触发时机 |
+| --- | --- |
+| `queued` | 原生调度器在这次入队时没有分配名额。立即获准的任务跳过该状态 |
+| `running` | 已获准执行，先于首次进度。此时可能还在计算文件指纹 |
+| `paused` | 托管任务暂停完成，或重新接管已暂停的待办。恢复时重新参与调度 |
+| `retrying` | 客户端或内存队列准备续签，得到新授权后再次通知 `running`。不逐次报告底层网络重试 |
+| `partial` | `ResumableTransfer` 已传完本轮允许的分片，整个文件仍需继续 |
+| `completed` | 文件已合并或发布，本次操作成功 |
+| `failed` | 本次操作失败，调用方从拒绝的 Promise 读取错误码 |
+| `canceled` | 已撤回内存队列的等待任务，或已取消托管任务 |
+| `closed` | 本次调用以 `FT_CLOSED` 结束。已经获准的任务可继续执行，并按实际结果通知 |
+
+- `TransferManager.upload(target, fd, options, onProgress, restore, onStateChange)` 与下载使用相同的回调参数。推荐使用句柄的 `pause()`、`resume()`、`cancel()` 和 `close()`，便于获取实际控制结果。
+- `TransferClient` 和 `TransferQueue` 在 `renew, onProgress` 后追加 `onStateChange`。`ResumableTransfer` 在 `onProgress` 后追加该参数。无需字节进度时，给 `onProgress` 传 `undefined` 即可。小对象整文件接口保留原进度回调。
+- 等待通知可能在上传或下载调用返回前同步触发。回调中请避免引用尚未赋值的 Promise，保持操作轻量，异步操作自行处理拒绝。状态观察者抛出的同步异常不会中断传输。
+- 使用底层调度接口时，`TransferScheduler.enqueue(ticket)` 返回 `true` 表示需要排队，返回 `false` 表示立即获准。两种情况都须等待 `TransferScheduler.ready(ticket)` 完成才能执行。
+
 ### 上传和下载进度回调
 
 两种方向都可以在调用时传入 `onProgress`。既有调用不传回调仍可使用。分片内有进展时约每 200 毫秒通知一次，起点、整片确认和最终完成另外通知。传输较快时可能只收到这些关键通知。各项字节数均为十进制字符串。回调在 ArkTS 线程执行，请只做轻量的界面更新。请勿把整个事件、凭证或文件引用写到日志。等待分片期间若字节数没有变化，约每秒补报一次原值。

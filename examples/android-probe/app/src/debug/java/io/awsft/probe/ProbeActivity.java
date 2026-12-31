@@ -258,6 +258,7 @@ public final class ProbeActivity extends Activity {
             }
             step = "queue";
             List<TransferQueue.Sample> renewed = new ArrayList<>(), recovered = new ArrayList<>();
+            List<String> firstStates = new ArrayList<>(), secondStates = new ArrayList<>(), skipStates = new ArrayList<>();
             S3Transfer.Target old = grant(run, "expired");
             S3Transfer.Target drop = grant(run, "drop");
             Future<Progress> first = queue.download(old, "renewed.bin",
@@ -266,13 +267,17 @@ public final class ProbeActivity extends Activity {
                         // 等待下一秒签发，避免本机服务在同秒内给出相同的临时令牌。
                         Thread.sleep(1100);
                         return grant(run, "expired");
-                    }, renewed::add);
+                    }, renewed::add, firstStates::add);
             Future<Progress> second = queue.download(drop, "recovered.bin",
-                    new S3Transfer.Options(dir, scope, "recovered", PART, 1, 0), null, recovered::add);
+                    new S3Transfer.Options(dir, scope, "recovered", PART, 1, 0), null, recovered::add, secondStates::add);
             Future<Progress> unused = queue.download(drop, "unused.bin",
-                    new S3Transfer.Options(dir, scope, "unused", PART, 1, 0), null, null);
+                    new S3Transfer.Options(dir, scope, "unused", PART, 1, 0), null, null, skipStates::add);
             check(queue.cancelQueued(dir, scope, "unused") && unused.isCancelled());
             check(first.get().completed && second.get().completed && renewals.get() == 1);
+            // 续签前后复用名额。另一个下载排队后才能开始，被撤回的文件没有 running。
+            check(firstStates.equals(Arrays.asList("running", "retrying", "running", "completed")));
+            check(secondStates.equals(Arrays.asList("queued", "running", "completed")));
+            check(skipStates.equals(Arrays.asList("queued", "canceled")));
             for (List<TransferQueue.Sample> events : Arrays.asList(renewed, recovered)) {
                 check(events.size() >= 4 && events.get(0).bytesPerSecond == null &&
                       Long.valueOf(0).equals(events.get(events.size() - 1).remainingSeconds));

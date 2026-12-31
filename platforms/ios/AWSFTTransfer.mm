@@ -128,7 +128,8 @@ NSDictionary *progressInfo(const ft_transfer_progress &p) {
              @"peakInFlight": @(p.peak_in_flight), @"completed": @(p.completed != 0), @"etag": @(p.etag)};
 }
 
-void notify(AWSFTProgress callback, NSDictionary *info) {
+template <class Callback, class Value>
+void notify(Callback callback, Value info) {
     // 观察者异常不能越过 C 边界或改变已提交的传输结果。
     if (!callback) return;
     try {
@@ -306,8 +307,13 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
     } else {
         if (!integer(request[@"ticket"], ticket) || !ticket) return failure(FT_INVALID, error);
         if ([op isEqual:@"withdraw"]) return @{@"withdrawn": @(ft_scheduler_withdraw(ticket) == FT_OK)};
-        if ([op isEqual:@"enqueue"]) status = ft_scheduler_enqueue(ticket);
-        else if ([op isEqual:@"finish"]) status = ft_scheduler_finish(ticket);
+        if ([op isEqual:@"enqueue"]) {
+            // 在同一次调度中取得等待标记，避免用全局统计推断单个任务的状态。
+            uint32_t queued = 0;
+            status = ft_scheduler_enqueue_ex(ticket, &queued);
+            return status == FT_OK ? @{@"queued": @(queued != 0)} : failure(status, error);
+        }
+        if ([op isEqual:@"finish"]) status = ft_scheduler_finish(ticket);
         else if ([op isEqual:@"release"]) status = ft_scheduler_release(ticket);
         else return failure(FT_INVALID, error);
     }
@@ -414,11 +420,36 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
     BOOL _inFlight;
     BOOL _executing;
     dispatch_group_t _firstEvent;
+    dispatch_queue_t _events;
+    AWSFTStateChange _onStateChange;
 }
 
 - (instancetype)initWithTicket:(uint64_t)ticket {
-    if ((self = [super init])) _ticket = ticket;
+    if ((self = [super init])) {
+        _ticket = ticket;
+        // 同一文件的排队通知、传输和完成回调依次执行。等待名额时不占用线程。
+        _events = dispatch_queue_create_with_target("io.awsft.task", DISPATCH_QUEUE_SERIAL,
+                                                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    }
     return self;
+}
+
+// 以下异步通知在持锁期间提交，只捕获当前监听器和状态，用户代码不在锁内运行。
+- (void)postState:(NSString *)state {
+    AWSFTStateChange listener = _onStateChange;
+    if (listener) dispatch_async(_events, ^{ notify(listener, state); });
+}
+
+- (AWSFTStateChange)onStateChange {
+    @synchronized (self) { return _onStateChange; }
+}
+
+- (void)setOnStateChange:(AWSFTStateChange)listener {
+    @synchronized (self) {
+        if (!_ticket) return;
+        _onStateChange = [listener copy];
+        if (_paused && !_inFlight && !_cancelled) [self postState:@"paused"];
+    }
 }
 
 - (void)dealloc {
@@ -515,16 +546,25 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
     return [AWSFTTransfer store:intent options:_options error:error] != nil;
 }
 
+// 释放资源不等于用户主动关闭，成功、失败、取消都只发出各自的结果。
+- (BOOL)releaseTicket:(NSError **)error {
+    ft_status status = _inFlight ? FT_BUSY : ft_scheduler_release(_ticket);
+    if (status != FT_OK) { failure(status, error); return NO; }
+    _ticket = 0;
+    _target = nil;
+    _source = nil;
+    _options = nil;
+    _destination = nil;
+    _onStateChange = nil;
+    return YES;
+}
+
 - (BOOL)close:(NSError **)error {
     @synchronized (self) {
         if (!_ticket) return YES;
-        ft_status status = _inFlight ? FT_BUSY : ft_scheduler_release(_ticket);
-        if (status != FT_OK) { failure(status, error); return NO; }
-        _ticket = 0;
-        _target = nil;
-        _source = nil;
-        _options = nil;
-        _destination = nil;
+        AWSFTStateChange listener = _onStateChange;
+        if (![self releaseTicket:error]) return NO;
+        if (listener) dispatch_async(_events, ^{ notify(listener, @"closed"); });
         return YES;
     }
 }
@@ -538,16 +578,19 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
     }
     if (row && ![AWSFTTransfer cleanup:_target options:_options error:error]) return NO;
     if (![AWSFTTransfer store:@"queueRemove" options:_options error:error]) return NO;
-    return [self close:error];
+    return [self releaseTicket:error];
 }
 
 - (BOOL)pause:(NSError **)error {
     @synchronized (self) {
         if (!_ticket || _cancelled) { failure(FT_CONFLICT, error); return NO; }
         if (![self change:@"pause" error:error]) return NO;
+        BOOL changed = !_paused;
         _paused = YES;
         if (_inFlight) ft_scheduler_withdraw(_ticket);
-        return [self recordPause:YES error:error];
+        if (![self recordPause:YES error:error]) return NO;
+        if (!_inFlight && changed) [self postState:@"paused"];
+        return YES;
     }
 }
 
@@ -556,15 +599,33 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
         if (!_ticket) { failure(FT_CONFLICT, error); return NO; }
         if (![self change:@"cancel" error:error]) return NO;
         _cancelled = YES;
-        if (!_inFlight) return [self cleanCancelled:error];
+        if (!_inFlight) {
+            AWSFTStateChange listener = _onStateChange;
+            if (![self cleanCancelled:error]) return NO;
+            if (listener) dispatch_async(_events, ^{ notify(listener, @"canceled"); });
+            return YES;
+        }
         // 释放同步 C 调用持有的文件与任务锁后才可以清理。
         ft_scheduler_withdraw(_ticket);
         return YES;
     }
 }
 
+// 同步传输固定在本任务串行队列上执行。调度、控制和状态派发共用一条处理路径。
+- (NSDictionary *)transferWithProgress:(AWSFTProgress)progress error:(NSError **)error {
+    return _source ? [AWSFTTransfer upload:_target source:_source options:_options progress:progress error:error]
+                   : [AWSFTTransfer download:_target destination:_destination options:_options
+                                    progress:progress error:error];
+}
+
 - (void)run:(NSError *)reason progress:(AWSFTProgress)progress
  completion:(void (^)(NSDictionary *, NSError *))completion {
+    AWSFTStateChange running = nil;
+    @synchronized (self) {
+        if (!reason && !_paused && !_cancelled) running = _onStateChange;
+    }
+    // running 允许同步暂停或取消。此时尚未开启首条进度等待，避免回调等待自己。
+    notify(running, @"running");
     @synchronized (self) {
         if (!reason && (_paused || _cancelled)) failure(FT_CONFLICT, &reason);
         _executing = !reason;
@@ -592,29 +653,39 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
             // 宿主监听器在实例锁外运行，可以从回调内暂停。
             notify(progress, event);
         };
-        result = _source ? [AWSFTTransfer upload:_target source:_source options:_options progress:report error:&reason]
-                         : [AWSFTTransfer download:_target destination:_destination options:_options
-                                          progress:report error:&reason];
+        result = [self transferWithProgress:report error:&reason];
         signal();
     }
+    NSString *state = @"failed";
+    AWSFTStateChange listener = nil;
     @synchronized (self) {
+        listener = _onStateChange;
         _executing = _inFlight = NO;
         _firstEvent = nil;
         ft_scheduler_finish(_ticket);
         if (_cancelled) {
-            if ([self cleanCancelled:&reason]) failure(FT_CONFLICT, &reason);
+            if ([self cleanCancelled:&reason]) {
+                state = @"canceled";
+                failure(FT_CONFLICT, &reason);
+            }
             result = nil;
         } else if (_paused) {
+            state = @"paused";
             failure(FT_CONFLICT, &reason);
             result = nil;
         } else if ([result[@"completed"] boolValue]) {
             if (![AWSFTTransfer store:@"queueRemove" options:_options error:&reason]) result = nil;
-            [self close:nil];
+            else state = @"completed";
+            [self releaseTicket:nil];
         } else if (reason) {
             // 失败保留待办。续签后由宿主以 restore:YES 和新的凭证重新打开。
-            [self close:nil];
+            [self releaseTicket:nil];
+        } else {
+            // maxParts 用完时只结束本轮，不释放任务或伪造完成。
+            state = @"partial";
         }
     }
+    notify(listener, state);
     completion(result, reason);
 }
 
@@ -628,11 +699,14 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
             if (![self change:@"resume" error:error] || ![self recordPause:NO error:error]) return NO;
             _paused = NO;
         }
-        ft_status status = ft_scheduler_enqueue(_ticket);
+        uint32_t queued = 0;
+        ft_status status = ft_scheduler_enqueue_ex(_ticket, &queued);
         if (status != FT_OK) { failure(status, error); return NO; }
         _inFlight = YES;
+        // 获准通知可能同步到达，先把真实的等待事件放入同一串行队列。
+        if (queued) [self postState:@"queued"];
         [AWSFTTransfer whenReady:@(_ticket) completion:^(NSError *reason) {
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            dispatch_async(self->_events, ^{
                 [self run:reason progress:progress completion:completion];
             });
         }];

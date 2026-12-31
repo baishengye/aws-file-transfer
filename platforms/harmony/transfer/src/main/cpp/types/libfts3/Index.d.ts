@@ -112,10 +112,11 @@ export const get: (target: S3Target, fd: number, expectedETag: string, caDirecto
  * @param options 本次传输的任务标识和调度参数。
  * @param caDirectory ArkTS 包装层取得的系统 CA 目录绝对路径。
  * @param onProgress 可选进度回调。片内有进展时约每 200 毫秒通知一次，分片确认及任务成功时另行通知。
+ * @param onAdmission 调度通知。true 表示实际等待，false 表示已获准。
  * @returns Promise 返回进度。合并结果无法确认时以 FT_UNCERTAIN 拒绝。
  */
 export const upload: (target: S3Target, fd: number, options: TransferOptions, caDirectory: string,
-  onProgress?: (progress: TransferProgress) => void) => Promise<TransferProgress>;
+  onProgress?: (progress: TransferProgress) => void, onAdmission?: (queued: boolean) => void) => Promise<TransferProgress>;
 /**
  * 核实合并结果未知的上传，只用 HEAD 和逐段条件 GET 读取对象，不重发合并请求。
  * 宿主应先确认对象键归属和独占写入权。内容一致无法证明对象由本次上传创建。
@@ -133,10 +134,11 @@ export const verifyUpload: (target: S3Target, fd: number, options: TransferOptio
  * @param options 本次传输的任务标识和调度参数。
  * @param caDirectory ArkTS 包装层取得的系统 CA 目录绝对路径。
  * @param onProgress 可选进度回调。片内有进展时约每 200 毫秒通知一次，分片确认及任务成功时另行通知。
+ * @param onAdmission 调度通知。true 表示实际等待，false 表示已获准。
  * @returns Promise 返回进度。参数不合法时以 FT_INVALID 拒绝。
  */
 export const download: (target: S3Target, destination: string, options: TransferOptions, caDirectory: string,
-  onProgress?: (progress: TransferProgress) => void) => Promise<TransferProgress>;
+  onProgress?: (progress: TransferProgress) => void, onAdmission?: (queued: boolean) => void) => Promise<TransferProgress>;
 /**
  * 清理已取消任务的远端上传会话或本地下载临时文件，允许重复调用。
  * @param target 原目标及有效临时凭证。上传任务需要终止分片上传的权限。
@@ -160,7 +162,7 @@ export const configure: (files: number, parts: number, requests: number, uploads
 export const stats: () => TransferStats;
 export const claim: (options: TransferOptions, direction: string, name: string, bucket?: string,
   objectKey?: string) => number;
-export const enqueue: (ticket: number) => void;
+export const enqueue: (ticket: number) => boolean;
 export const ready: (ticket: number) => Promise<void>;
 export const withdraw: (ticket: number) => boolean;
 export const finish: (ticket: number) => void;

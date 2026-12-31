@@ -4,7 +4,7 @@
 
 - [Android Studio SDK 工程](platforms/android/README.md) · [Android 诊断应用](examples/android-probe/README.md)
 - [iOS 原生 SDK](platforms/ios/README.md) · [Xcode 模拟器诊断应用](examples/ios-probe/README.md)
-- [0.2.1 原生多文件调度、任务控制与重启恢复](docs/native-queue.md)
+- [0.3.0 原生多文件调度、任务控制与重启恢复](docs/native-queue.md)
 - [本轮三端开发验证记录](docs/mobile-results.md)
 - [观看 HarmonyOS 真机完整回放](docs/harmony-flow.html) · 用浏览器打开，逐步查看上传、暂停、重启续传、下载、校验和清理
 - [中文 API 参考](docs/api.md)
@@ -46,6 +46,8 @@ C 接口以 `include/` 的中文 Doxygen 注释为准。ArkTS 方法与字段使
 ## 上传与下载进度
 
 分片上传和分段下载中，进度条使用 `transferredBytes`（C 接口为 `transferred_bytes`）。上传统计交给 HTTP 发送层的正文，下载统计已接收的分段正文。并发请求分别计数，重试会撤销失败请求的在途字节。只有 `confirmedBytes` 写入断点，任务完成以 `completed` 为准。
+
+[逐文件状态](docs/native-queue.md#单个文件的状态与进度)由单独的回调提供。任务等待名额时收到 `queued`，已获准时收到 `running`。立即执行的文件跳过 `queued`。
 
 传输线程约每 200 毫秒采样一次，有新数据就回调。分片请求等待期间若字节数不变，约每秒补报原值。起点、分片确认、完成会立即通知。调度、休眠和宿主回调耗时会影响实际间隔。单次整文件接口仍只通知开始与成功。
 

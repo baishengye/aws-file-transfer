@@ -17,7 +17,7 @@ def pack(build, variant, dest):
     exports = set(subprocess.check_output(["xcrun", "nm", "-gUj", lib], text=True).splitlines())
     classes = ["AWSFTTransfer", "AWSFTManagedTask"] + (["AWSFTFixture"] if probe else [])
     required = {"_OBJC_" + kind + "_$_" + name for kind in ("CLASS", "METACLASS") for name in classes}
-    if (not required.issubset(exports) or not {"_ft_s3_upload_fd_observed", "_ft_store_open", "_ft_scheduler_claim", "_ft_scheduler_configure_ex", "_ft_store_queue_list"} <= exports
+    if (not required.issubset(exports) or not {"_ft_s3_upload_fd_observed", "_ft_store_open", "_ft_scheduler_claim", "_ft_scheduler_configure_ex", "_ft_scheduler_enqueue_ex", "_ft_store_queue_list"} <= exports
             or any(not item.startswith("_ft_") for item in exports - required)):
         raise ValueError("符号缺失或私有实现泄露")
     contents = lib.read_bytes()
@@ -44,7 +44,7 @@ def pack(build, variant, dest):
     modules.mkdir()
     (modules / "module.modulemap").write_text('framework module AWSFT {\n  umbrella header "AWSFT.h"\n  export *\n}\n')
     info = dict(CFBundleExecutable="AWSFT", CFBundleName="AWSFT", CFBundleIdentifier="io.awsft.transfer",
-                CFBundleShortVersionString="0.2.1", CFBundleVersion="4", MinimumOSVersion="15.0",
+                CFBundleShortVersionString="0.3.0", CFBundleVersion="5", MinimumOSVersion="15.0",
                 CFBundleInfoDictionaryVersion="6.0", CFBundlePackageType="FMWK",
                 CFBundleSupportedPlatforms=["iPhoneSimulator" if sim else "iPhoneOS"])
     (framework / "Info.plist").write_bytes(plistlib.dumps(info))

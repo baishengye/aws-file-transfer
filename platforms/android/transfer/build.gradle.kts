@@ -4,7 +4,7 @@ plugins {
 
 // 独立 Gradle 工程和随 RN 分发的 Maven 制品使用同一版本。
 group = "io.awsft"
-version = "0.2.1"
+version = "0.3.0"
 
 // 只允许本仓的隔离示例在 debug 构建引入本机回环。SDK 工程自身的 debug 和 release 都只接受 HTTPS。
 val isProbe = rootDir.canonicalFile == file("../../../examples/android-probe").canonicalFile
