@@ -51,7 +51,7 @@ include("${ROOT}/third_party/aws-crt/limit.cmake")
 add_library(private_sqlite STATIC "${SQLITE_DIR}/sqlite3.c")
 target_compile_definitions(private_sqlite PRIVATE SQLITE_OMIT_LOAD_EXTENSION SQLITE_THREADSAFE=1)
 function(add_transfer target)
-    add_library(${target} SHARED transfer_jni.cpp scheduler_jni.cpp store_jni.cpp
+    add_library(${target} SHARED transfer_jni.cpp presigned.cpp scheduler_jni.cpp store_jni.cpp
         "${ROOT}/src/api/file_transfer.cpp" "${ROOT}/src/adapters/sqlite/task_store.cpp"
         "${ROOT}/src/api/file_transfer_s3.cpp" "${ROOT}/src/api/file_transfer_multipart.cpp"
         "${ROOT}/src/runtime/multipart.cpp" "${ROOT}/src/adapters/aws_crt/request_client.cpp"

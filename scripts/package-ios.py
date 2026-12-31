@@ -17,12 +17,21 @@ def pack(build, variant, dest):
     exports = set(subprocess.check_output(["xcrun", "nm", "-gUj", lib], text=True).splitlines())
     classes = ["AWSFTTransfer", "AWSFTManagedTask"] + (["AWSFTFixture"] if probe else [])
     required = {"_OBJC_" + kind + "_$_" + name for kind in ("CLASS", "METACLASS") for name in classes}
-    if (not required.issubset(exports) or not {"_ft_s3_upload_fd_observed", "_ft_store_open", "_ft_scheduler_claim", "_ft_scheduler_configure_ex", "_ft_scheduler_enqueue_ex", "_ft_store_queue_list"} <= exports
+    # RN 桥和直接调用 C API 的宿主依赖这些入口，打包时同时检查两个切片。
+    public_c = {
+        "_ft_s3_upload_fd_observed", "_ft_s3_download_file_observed",
+        "_ft_s3_download_url_observed", "_ft_s3_cleanup_url", "_ft_store_open",
+        "_ft_scheduler_claim", "_ft_scheduler_configure_ex", "_ft_scheduler_enqueue_ex",
+        "_ft_store_queue_list",
+    }
+    if (not (required | public_c).issubset(exports)
             or any(not item.startswith("_ft_") for item in exports - required)):
         raise ValueError("符号缺失或私有实现泄露")
     contents = lib.read_bytes()
     if not probe and any(x in contents for x in (b"play.min.io", b"ft-local-test", b"http://127.0.0.1:", b"AWSFTFixture")):
         raise ValueError("正式 SDK 含诊断入口")
+    if not probe and bytes(ROOT) in contents:
+        raise ValueError("正式 SDK 含本机仓库路径")
     dest.mkdir(parents=True, exist_ok=True)
     framework = dest / "AWSFT.framework"
     if framework.exists():
@@ -44,7 +53,7 @@ def pack(build, variant, dest):
     modules.mkdir()
     (modules / "module.modulemap").write_text('framework module AWSFT {\n  umbrella header "AWSFT.h"\n  export *\n}\n')
     info = dict(CFBundleExecutable="AWSFT", CFBundleName="AWSFT", CFBundleIdentifier="io.awsft.transfer",
-                CFBundleShortVersionString="0.3.1", CFBundleVersion="6", MinimumOSVersion="15.0",
+                CFBundleShortVersionString="0.4.0", CFBundleVersion="7", MinimumOSVersion="15.0",
                 CFBundleInfoDictionaryVersion="6.0", CFBundlePackageType="FMWK",
                 CFBundleSupportedPlatforms=["iPhoneSimulator" if sim else "iPhoneOS"])
     (framework / "Info.plist").write_bytes(plistlib.dumps(info))

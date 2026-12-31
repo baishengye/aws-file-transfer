@@ -4,6 +4,8 @@ if(NOT IOS OR NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
     message(FATAL_ERROR "iOS arm64 required")
 endif()
 get_filename_component(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+# 把工作目录映射到稳定的相对路径，避免随包暴露开发机路径。
+add_compile_options("-ffile-prefix-map=${ROOT}=aws-file-transfer")
 set(DEPS "${ROOT}/.work/ios/deps")
 set(SQLITE_DIR "${ROOT}/.work/sqlite/sqlite-amalgamation-3500400")
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)

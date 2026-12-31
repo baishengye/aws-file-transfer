@@ -18,5 +18,7 @@
         ft_s3_download_file;
         ft_s3_download_file_observed;
         ft_s3_cleanup_cancelled;
+        ft_s3_download_url_observed;
+        ft_s3_cleanup_url;
     local: *;
 };

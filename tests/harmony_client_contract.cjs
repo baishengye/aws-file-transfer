@@ -20,6 +20,8 @@ const target = Object.freeze({
   endpoint: 'https://storage.invalid', region: 'test-region', bucket: 'test-bucket', objectKey: 'sample',
   accessKeyId: 'synthetic', secretAccessKey: 'synthetic-key', sessionToken: 'first', expirationUnixSeconds: 1,
 });
+const signed = Object.freeze({ url: 'https://a.invalid/a%2Fb?sig=one%2Btwo&x=1&x=2', resourceId: 'document-2' });
+const replacement = Object.freeze({ ...signed, url: 'https://cdn.invalid/new?sig=reissued' });
 const fresh = Object.freeze({ ...target, sessionToken: 'second', expirationUnixSeconds: 2 });
 const options = Object.freeze({
   directory: '/sandbox', scope: 'a', taskId: 'one', partBytes: 5 * 1024 * 1024, concurrency: 1, maxParts: 0,
@@ -102,7 +104,7 @@ function scheduler() {
 function fixture(execute, store = {}, clock = () => 0, certificateStore = () => '/ca') {
   const calls = [];
   const s3 = scheduler();
-  for (const operation of ['upload', 'download', 'put', 'get']) {
+  for (const operation of ['upload', 'download', 'downloadByUrl', 'put', 'get']) {
     s3[operation] = async (current, operand, saved, _ca, onProgress) => {
       calls.push({ operation, current, operand, saved });
       return execute(calls.length, onProgress);
@@ -680,6 +682,7 @@ function managedFixture(execute) {
     },
     release(ticket) { assert.equal(tickets.delete(ticket), true) },
     async cleanup() { controls.push('cleanup') },
+    async cleanupByUrl(resourceId, config) { controls.push(['cleanupByUrl', resourceId, config.taskId]) },
   })
   function admit(ticket) {
     const t = tickets.get(ticket)
@@ -970,4 +973,72 @@ test('直接分批传输由原生准入回调区分等待和运行，本轮片�
   await api.ResumableTransfer.download(target, 'file', other, progress, listener)
   assert.deepEqual(events, ['queued', 'running', 'progress', 'partial', 'running', 'progress', 'completed'])
   await rejects(api.ResumableTransfer.download(target, 'file', other, progress, 42), 'FT_INVALID')
+})
+
+
+test('预签名下载透传原 URL，过期续签仅换链接，复用同一票据并继续回调', async () => {
+  for (const which of ['client', 'queue']) {
+    const states = [], progress = []
+    const env = fixture(async (attempt, notify) => {
+      notify({ transferredBytes: String(attempt), confirmedBytes: '0', completed: false })
+      if (attempt === 1) return expired()
+      return result
+    })
+    const initial = { ...signed }
+    const job = env[which].downloadByUrl(initial, 'sample.bin', options, async () => replacement,
+      event => progress.push(event.transferredBytes), state => states.push(state))
+    initial.url = 'https://unrelated.invalid/'
+    assert.equal(await job, result)
+    assert.deepEqual(states, ['running', 'retrying', 'running', 'completed'])
+    assert.deepEqual(progress, ['1', '2'])
+    assert.deepEqual(env.calls.map(c => [c.operation, c.current, c.operand, c.saved.ticket]),
+      [signed, replacement].map(t => ['downloadByUrl', t, 'sample.bin', 1]))
+    await env[which].close()
+  }
+})
+
+test('预签名续签拒绝变更资源或降低协议，隐藏服务端异常，最多一次续签', async () => {
+  const cases = [
+    [async () => ({ ...signed, resourceId: 'another' }), 'FT_CHANGED', 1],
+    [async () => ({ ...signed, url: 'http://a.invalid/b' }), 'FT_CHANGED', 1],
+    [async () => { throw Error(signed.url) }, 'FT_EXPIRED', 1],
+    [async () => replacement, 'FT_EXPIRED', 2]
+  ]
+  for (const [refresh, code, attempts] of cases) {
+    const { client, calls, api } = fixture(expired)
+    await rejects(client.downloadByUrl(signed, 'sample.bin', options, refresh), code)
+    assert.equal(calls.length, attempts)
+    assert.equal(api.TransferScheduler.stats().running, 0)
+  }
+})
+
+test('等待预签名下载时同名普通下载也被拦截，撤回后不续签、不联网', async () => {
+  const gate = deferred()
+  const { client, queue, calls } = fixture(() => gate.promise)
+  const first = queue.upload(target, 1, pair, renew)
+  const waiting = queue.downloadByUrl(signed, 'sample.bin', options, async () => assert.fail())
+  await rejects(client.download(target, 'sample.bin', third, renew), 'FT_CONFLICT')
+  assert.equal(await queue.cancelQueued(options.directory, options.scope, options.taskId), true)
+  await rejects(waiting, 'FT_CANCELED')
+  gate.resolve(result)
+  await first
+  assert.deepEqual(calls.map(item => item.operation), ['upload'])
+})
+
+test('托管预签名下载只记录任务和方向，暂停后重建实例再取消只按资源标识清理', async () => {
+  const { manager, controls, calls, tickets, journal, tasks } = managedFixture(() => assert.fail())
+  const first = manager.downloadByUrl(signed, 'file', options)
+  await first.ready
+  assert.deepEqual(tickets.get(1).target, ['file'])
+  assert.deepEqual(journal.get('one'), { taskId: 'one', direction: 'download', paused: false })
+  await first.pause()
+  await first.close()
+  await rejects(first.result, 'FT_CLOSED')
+  tasks.set('one', { direction: 'download', phase: 'active', intent: 'pause' })
+  const restored = manager.downloadByUrl(replacement, 'file', options, undefined, true)
+  await restored.ready
+  await restored.cancel()
+  await rejects(restored.result, 'FT_CANCELED')
+  assert.deepEqual(controls, ['cancel', ['cleanupByUrl', signed.resourceId, 'one']])
+  assert.deepEqual([calls.length, journal.size, tickets.size], [0, 0, 0])
 })

@@ -98,6 +98,54 @@ public final class TransferInstrumentedTest {
         assertFalse(TransferStore.get(dir, "a", done).pendingAck);
     }
 
+    @Test public void presignedDownloadsKeepTheirOwnIdentityAndCleanWithoutUrl() throws Exception {
+        String dir = files.getRoot().getCanonicalPath();
+        S3Transfer.Options options = new S3Transfer.Options(dir, "a", "signed", 5242880, 1, 0);
+        String fileId = "资源🌱";
+        String url = "https://example.invalid/file%2Bname?X-Amz-Signature=temporary";
+        S3Transfer.Target first = S3Transfer.Target.presigned(url, fileId);
+        S3Transfer.Target next = S3Transfer.Target.presigned(url + "2", fileId);
+        S3Transfer.Target other = S3Transfer.Target.presigned(url, "other");
+        S3Transfer.Target credentials = new S3Transfer.Target("https://example.invalid", "us-east-1",
+                "sample-bucket", "key", "access", "secret", "token", 1);
+        for (String value : new String[]{null, "", "a\0b", "\ud800", "\udc00"}) {
+            expect("FT_INVALID", () -> S3Transfer.Target.presigned(value, fileId));
+            expect("FT_INVALID", () -> S3Transfer.Target.presigned(url, value));
+        }
+        expect("FT_INVALID", () -> S3Transfer.Target.presigned(new String(new char[32769]).replace('\0', 'x'), fileId));
+        expect("FT_INVALID", () -> S3Transfer.Target.presigned(url, new String(new char[342]).replace('\0', '文')));
+        for (String id : new String[]{url, "a\nb", "a\rb"}) {
+            expect("FT_INVALID", () -> S3Transfer.Target.presigned(url, id));
+            expect("FT_INVALID", () -> S3Transfer.cleanupByUrl(id, options));
+        }
+
+        // 预签名授权不能进入上传或整对象入口，错误不可携带任何 URL 字段。
+        expect("FT_INVALID", () -> S3Transfer.put(first, -1));
+        expect("FT_INVALID", () -> S3Transfer.get(first, -1, "bad"));
+        expect("FT_INVALID", () -> S3Transfer.upload(first, -1, options, null));
+        expect("FT_INVALID", () -> S3Transfer.verifyUpload(first, -1, options));
+        expect("FT_INVALID", () -> S3Transfer.Task.claimUpload(options, first));
+        expect("FT_INVALID", () -> S3Transfer.download(S3Transfer.Target.presigned("file:///local", fileId),
+                "file.bin", options, null));
+
+        try (ManagedTask job = ManagedTask.download(first, "file.bin", options, false)) {
+            expect("FT_CHANGED", () -> job.renew(other));
+            expect("FT_CHANGED", () -> job.renew(credentials));
+            expect("FT_CHANGED", () -> job.renew(S3Transfer.Target.presigned("http://example.invalid/file", fileId)));
+            job.renew(next);
+            expect("FT_CONFLICT", () -> S3Transfer.Task.claimDownload(
+                    new S3Transfer.Options(dir, "b", "other", 5242880, 1, 0), "file.bin"));
+            job.pause();
+        }
+        try (ManagedTask restored = ManagedTask.download(next, "file.bin", options, true)) {
+            restored.cancel();
+        }
+        assertEquals(0, TransferStore.queueList(dir, "a").length);
+        expect("FT_NOT_FOUND", () -> S3Transfer.cleanupByUrl(fileId, options));
+        expect("FT_NOT_FOUND", () -> S3Transfer.cleanup(first, options));
+        assertFalse(new File(dir, "file.bin").exists());
+    }
+
     @Test public void expiredAuthorizationStopsBeforeNetworkAndRenewsOnce() throws Exception {
         // 过期时间为 Unix 第 1 秒，C 入口必须在创建客户端前返回 FT_EXPIRED。
         S3Transfer.Target expired = new S3Transfer.Target("https://example.invalid", "us-east-1",

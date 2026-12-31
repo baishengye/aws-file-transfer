@@ -27,6 +27,9 @@ std::string encodeUploadId(const std::string& id);
 /// 校验带双引号的强 ETag，包含引号时最多 255 字节。
 bool validETag(const std::string& tag);
 
+/// 仅识别明确的签名或令牌过期响应；无权限、签名错误等不会自动触发续签。
+bool isExpiredUrl(const std::string& body) noexcept;
+
 /// 仅识别错误根元素下唯一的 ExpiredToken。错误描述、嵌套字段或损坏的 XML 均不能触发续签。
 bool isExpiredToken(const std::string& body) noexcept;
 

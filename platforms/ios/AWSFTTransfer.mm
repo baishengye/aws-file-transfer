@@ -44,6 +44,7 @@ bool integer(id value, T &out, bool allowString = false) {
 // 每次调用独立持有不可变字符串，保证进度回调期间即使调用者修改原字典，C 指针也不会悬空。
 struct Inputs {
     ft_s3_target target{};
+    ft_presigned_target presigned{};
     ft_transfer_options options{};
     NSMutableArray<NSString *> *strings = [NSMutableArray array];
 
@@ -74,6 +75,22 @@ struct Inputs {
         return target.endpoint && target.region && target.bucket && target.object_key && target.access_key_id &&
                target.secret_access_key && target.session_token &&
                integer(dict[@"expirationUnixSeconds"], target.expiration_unix_seconds, true);
+    }
+
+    // 保留签名原始字节。NSURLComponents 的解码和重组可能破坏查询串签名。
+    bool readPresigned(NSDictionary *dict, bool cleanup = false) {
+        if (![dict isKindOfClass:NSDictionary.class]) return false;
+        presigned.struct_size = sizeof(presigned);
+        presigned.abi_version = FT_ABI_VERSION;
+        presigned.system_ca_directory = "/";
+        presigned.resource_id = text(dict[@"resourceId"], 1024);
+        // 入队前拒绝把链接当成稳定标识，避免留下必然无法使用的待办。
+        if (!presigned.resource_id || strstr(presigned.resource_id, "://") ||
+            strpbrk(presigned.resource_id, "\r\n")) return false;
+        if (cleanup) return true; // 本地清理不得要求续签，也不读取已失效的 URL。
+        presigned.url = text(dict[@"url"], 32768);
+        return presigned.url &&
+               (!strncmp(presigned.url, "https://", 8) || !strncmp(presigned.url, "http://", 7));
     }
 
     bool location(NSDictionary *dict, bool needsTask) {
@@ -143,12 +160,14 @@ void report(const ft_transfer_progress *progress, void *context) {
     }
 }
 
-enum class Operation { Upload, Download, Verify };
+enum class Operation { Upload, Download, Presigned, Verify };
 
 NSDictionary *transfer(Operation op, NSDictionary *target, NSURL *source, NSString *name,
                        NSDictionary *options, AWSFTProgress progress, NSError **error) {
     Inputs input;
-    if (!input.readTarget(target) || !input.readOptions(options)) return failure(FT_INVALID, error);
+    const bool byURL = op == Operation::Presigned;
+    if (!(byURL ? input.readPresigned(target) : input.readTarget(target)) || !input.readOptions(options))
+        return failure(FT_INVALID, error);
     ft_transfer_progress out{};
     out.struct_size = sizeof(out);
     out.abi_version = FT_ABI_VERSION;
@@ -157,10 +176,12 @@ NSDictionary *transfer(Operation op, NSDictionary *target, NSURL *source, NSStri
     auto callback = listener ? report : nullptr;
     void *context = (__bridge void *)listener;
     ft_status status;
-    if (op == Operation::Download) {
+    if (op == Operation::Download || byURL) {
         const char *destination = input.text(name, 255);
         if (!destination) return failure(FT_INVALID, error);
-        status = ft_s3_download_file_observed(&input.target, destination, &input.options, callback, context, &out);
+        status = byURL
+            ? ft_s3_download_url_observed(&input.presigned, destination, &input.options, callback, context, &out)
+            : ft_s3_download_file_observed(&input.target, destination, &input.options, callback, context, &out);
     } else {
         LocalFile file;
         if (!file.source(source)) return failure(FT_FILE_ERROR, error);
@@ -339,6 +360,11 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
     return transfer(Operation::Download, target, nil, name, options, progress, error);
 }
 
++ (NSDictionary *)downloadByURL:(NSDictionary *)target destination:(NSString *)name options:(NSDictionary *)options
+                       progress:(AWSFTProgress)progress error:(NSError **)error {
+    return transfer(Operation::Presigned, target, nil, name, options, progress, error);
+}
+
 + (NSDictionary *)verifyUpload:(NSDictionary *)target source:(NSURL *)url options:(NSDictionary *)options
                         error:(NSError **)error {
     return transfer(Operation::Verify, target, url, nil, options, nil, error);
@@ -348,6 +374,14 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
     Inputs input;
     ft_status status = input.readTarget(target) && input.readOptions(options)
         ? ft_s3_cleanup_cancelled(&input.target, &input.options) : FT_INVALID;
+    if (status != FT_OK) failure(status, error);
+    return status == FT_OK;
+}
+
++ (BOOL)cleanupByURL:(NSDictionary *)target options:(NSDictionary *)options error:(NSError **)error {
+    Inputs input;
+    ft_status status = input.readPresigned(target, true) && input.readOptions(options)
+        ? ft_s3_cleanup_url(&input.presigned, &input.options) : FT_INVALID;
     if (status != FT_OK) failure(status, error);
     return status == FT_OK;
 }
@@ -415,6 +449,7 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
     NSDictionary *_target;
     NSURL *_source;
     NSString *_destination;
+    BOOL _byURL;
     BOOL _paused;
     BOOL _cancelled;
     BOOL _inFlight;
@@ -464,9 +499,10 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
 }
 
 + (instancetype)open:(NSDictionary *)target source:(NSURL *)source destination:(NSString *)name
-             options:(NSDictionary *)options restore:(BOOL)restore error:(NSError **)error {
+               byURL:(BOOL)byURL options:(NSDictionary *)options restore:(BOOL)restore error:(NSError **)error {
     Inputs input;
-    if (!input.readTarget(target) || !input.readOptions(options) || options[@"ticket"] ||
+    if (!(byURL ? input.readPresigned(target) : input.readTarget(target)) ||
+        !input.readOptions(options) || options[@"ticket"] ||
         input.options.part_bytes < (source ? 5u * 1024 * 1024 : 256u * 1024) ||
         input.options.part_bytes > 8u * 1024 * 1024 || input.options.max_parts > 10000)
         return failure(FT_INVALID, error);
@@ -484,7 +520,10 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
         @"taskId": @(input.options.task_id), @"direction": direction, @"paused": @NO, @"ticket": @(ticket),
         @"partBytes": @(input.options.part_bytes), @"concurrency": @(input.options.concurrency),
         @"maxParts": @(input.options.max_parts)};
-    task->_target = @{@"endpoint": @(input.target.endpoint), @"region": @(input.target.region),
+    task->_byURL = byURL;
+    task->_target = byURL
+        ? @{@"url": @(input.presigned.url), @"resourceId": @(input.presigned.resource_id)}
+        : @{@"endpoint": @(input.target.endpoint), @"region": @(input.target.region),
         @"bucket": @(input.target.bucket), @"objectKey": @(input.target.object_key),
         @"accessKeyId": @(input.target.access_key_id), @"secretAccessKey": @(input.target.secret_access_key),
         @"sessionToken": @(input.target.session_token), @"expirationUnixSeconds": @(input.target.expiration_unix_seconds)};
@@ -517,12 +556,17 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
 + (instancetype)upload:(NSDictionary *)target source:(NSURL *)url options:(NSDictionary *)options
                restore:(BOOL)restore error:(NSError **)error {
     if (![url isKindOfClass:NSURL.class] || !url.isFileURL) return failure(FT_INVALID, error);
-    return [self open:target source:url destination:nil options:options restore:restore error:error];
+    return [self open:target source:url destination:nil byURL:NO options:options restore:restore error:error];
 }
 
 + (instancetype)download:(NSDictionary *)target destination:(NSString *)name options:(NSDictionary *)options
                  restore:(BOOL)restore error:(NSError **)error {
-    return [self open:target source:nil destination:name options:options restore:restore error:error];
+    return [self open:target source:nil destination:name byURL:NO options:options restore:restore error:error];
+}
+
++ (instancetype)downloadByURL:(NSDictionary *)target destination:(NSString *)name options:(NSDictionary *)options
+                      restore:(BOOL)restore error:(NSError **)error {
+    return [self open:target source:nil destination:name byURL:YES options:options restore:restore error:error];
 }
 
 // 等待时可能还没创建分片任务，只需操作待办。已进入传输时先等首次回调或同步调用退出。
@@ -530,7 +574,7 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
     NSError *reason = nil;
     NSDictionary *row = [AWSFTTransfer store:@"get" options:_options error:&reason];
     if (_executing && !row && reason.code == FT_NOT_FOUND) {
-        // 只在首次文件指纹计算或 HEAD 请求期间走这条路径。工作线程先发信号再获取实例锁，
+        // 只在首次文件指纹计算或远端元数据探测期间走这条路径。工作线程先发信号再获取实例锁，
         // 这样这里能安全重试一次，也不会漏掉刚刚创建的任务行。
         dispatch_group_wait(_firstEvent, DISPATCH_TIME_FOREVER);
         reason = nil;
@@ -576,7 +620,11 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
         if (error) *error = reason;
         return NO;
     }
-    if (row && ![AWSFTTransfer cleanup:_target options:_options error:error]) return NO;
+    if (row) {
+        BOOL cleaned = _byURL ? [AWSFTTransfer cleanupByURL:_target options:_options error:error]
+                              : [AWSFTTransfer cleanup:_target options:_options error:error];
+        if (!cleaned) return NO;
+    }
     if (![AWSFTTransfer store:@"queueRemove" options:_options error:error]) return NO;
     return [self releaseTicket:error];
 }
@@ -613,6 +661,9 @@ id queueAction(ft_store *store, NSString *action, const char *task, NSDictionary
 
 // 同步传输固定在本任务串行队列上执行。调度、控制和状态派发共用一条处理路径。
 - (NSDictionary *)transferWithProgress:(AWSFTProgress)progress error:(NSError **)error {
+    if (_byURL)
+        return [AWSFTTransfer downloadByURL:_target destination:_destination options:_options
+                                   progress:progress error:error];
     return _source ? [AWSFTTransfer upload:_target source:_source options:_options progress:progress error:error]
                    : [AWSFTTransfer download:_target destination:_destination options:_options
                                     progress:progress error:error];

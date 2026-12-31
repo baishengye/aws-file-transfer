@@ -267,7 +267,8 @@ public final class TransferQueue {
                 }
             }
         } catch (RuntimeException failure) {
-            S3Transfer.notifyState(state, S3Transfer.outcome(null, failure));
+            // 参数校验失败且未订阅状态时不触发 S3Transfer 的 JNI 库初始化。
+            if (state != null) S3Transfer.notifyState(state, S3Transfer.outcome(null, failure));
             Ticket<Progress> failed = new Ticket<>();
             failed.result.completeExceptionally(failure);
             return failed;

@@ -23,6 +23,8 @@ struct Transport {
     virtual std::string complete(const std::string& session, const Receipts& ordered) = 0;
     virtual void abort(const std::string& session) = 0;
     virtual Receipt head() = 0;
+    // 服务端无法安全复用区间时，只在当前连接内顺序读取，重启从头开始。
+    virtual bool sequential() const { return false; }
     virtual std::string read(const PartPlan& plan, uint32_t number, const std::string& etag,
                              std::atomic<uint32_t>* transferred = nullptr) = 0;
     virtual uint32_t peak() const = 0;
@@ -30,6 +32,7 @@ struct Transport {
 
 /// 生产实现通过 CRT 提供。离线测试在链接时替换这三个入口，不访问网络。
 std::unique_ptr<Transport> connect(const ft_s3_target& target, const std::string& path);
+std::unique_ptr<Transport> connectUrl(const std::string& origin, const std::string& path, const char* ca);
 std::string digest(const std::string& bytes);
 std::string sourceIdentity(int fd);
 } // namespace ft::mp

@@ -18,6 +18,14 @@ export interface S3Target {
   readonly expirationUnixSeconds: number;
 }
 
+/** 仅用于分段下载的预签名 GET 授权，禁止在日志或任务库中保存完整 URL。 */
+export interface PresignedTarget {
+  /** 服务端返回的原始 HTTP 或 HTTPS GET 地址，最多 32768 个 UTF-8 字节，建议使用 HTTPS。 */
+  readonly url: string;
+  /** 宿主提供的稳定资源标识，1 至 1024 个 UTF-8 字节，不能使用完整 URL 或其他凭证。 */
+  readonly resourceId: string;
+}
+
 /** 整文件请求只有一次远端确认。开始时总长度未知，成功后才报告完整字节数。 */
 export interface SmallObjectProgress {
   /** 开始时为 null，成功后为十进制的对象字节数。 */
@@ -147,6 +155,13 @@ export const download: (target: S3Target, destination: string, options: Transfer
  * @returns 清理后 Promise 完成。尚未取消时以 FT_CONFLICT 拒绝，收到 FT_BUSY 时待原任务结束后重试。
  */
 export const cleanup: (target: S3Target, options: TransferOptions, caDirectory: string | (() => string)) => Promise<void>;
+
+/** 使用原始 GET 授权下载，不将签名或临时令牌加入调度参数。 */
+export const downloadByUrl: (target: PresignedTarget, destination: string, options: TransferOptions,
+  caDirectory: string | (() => string), onProgress?: (progress: TransferProgress) => void,
+  onAdmission?: (queued: boolean) => void) => Promise<TransferProgress>;
+/** 只清理已取消任务对应的本地临时文件。 */
+export const cleanupByUrl: (resourceId: string, options: TransferOptions) => Promise<void>;
 
 /** 当前进程内所有实例共享的调度统计。 */
 export interface TransferStats {

@@ -75,6 +75,17 @@ void completion() {
 }
 
 void structure() {
+    // URL 过期与无权访问都可能返回 403。只能由明确、完整且无歧义的错误触发重签。
+    assert(isExpiredUrl("<Error><Code>ExpiredToken</Code></Error>"));
+    assert(isExpiredUrl("<Error><Code>RequestExpired</Code></Error>"));
+    assert(isExpiredUrl("<Error><Code>ExpiredTokenException</Code></Error>"));
+    assert(isExpiredUrl("<Error><Code>AccessDenied</Code><Message>Request has expired.</Message></Error>"));
+    assert(!isExpiredUrl("<Error><Code>SignatureDoesNotMatch</Code><Message>Request has expired</Message></Error>"));
+    assert(!isExpiredUrl("<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>"));
+    assert(!isExpiredUrl("<Error><Code>AccessDenied</Code><Other><Message>Request has expired</Message></Other></Error>"));
+    assert(!isExpiredUrl("<Error><Code>AccessDenied</Code><Message>Request has expired</Message>"
+                         "<Message>denied</Message></Error>"));
+    assert(!isExpiredUrl("<Error><Code>RequestExpired</Code></Error>broken"));
     assert(isExpiredToken("<Error><Code>ExpiredToken</Code><Message>expired</Message></Error>"));
     assert(!isExpiredToken("<Error><Code>AccessDenied</Code><Message>ExpiredToken</Message></Error>"));
     assert(!isExpiredToken("<Error><Code>ExpiredToken</Code><Code>AccessDenied</Code></Error>"));

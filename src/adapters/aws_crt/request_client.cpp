@@ -9,6 +9,8 @@
 #include <aws/common/error.h>
 #include <aws/common/uri.h>
 #include <aws/http/http.h>
+#include <aws/http/connection.h>
+#include <aws/io/socket.h>
 #include <aws/http/proxy.h>
 #include <aws/http/request_response.h>
 #include <aws/io/channel_bootstrap.h>
@@ -207,14 +209,20 @@ struct RequestClient::Impl {
         std::lock_guard<std::mutex> lock(libraryMutex);
         // 本动态库内多个请求可共享运行时，首个实例初始化，最后一个实例负责清理。
         if (libraryUsers++ == 0) aws_s3_library_init(allocator);
+        // 仅清理预签名任务时，摘要仍需库初始化，但无需解析地址或打开网络。
+        if (!url || !*url) { error = AWS_ERROR_INVALID_ARGUMENT; return; }
         aws_credentials_provider_static_options local{};
+        if (!id) {
+            if (!initialize(local, url, ca, true)) error = aws_last_error_or_unknown_error();
+            return;
+        }
         local.access_key_id = aws_byte_cursor_from_c_str(id);
         local.secret_access_key = aws_byte_cursor_from_c_str(secret);
         local.session_token = aws_byte_cursor_from_c_str(token);
         if (!initialize(local, url, ca)) error = aws_last_error_or_unknown_error();
     }
 
-    bool initialize(const aws_credentials_provider_static_options& local, const char* endpointUrl, const char* ca) {
+    bool initialize(const aws_credentials_provider_static_options& local, const char* endpointUrl, const char* ca, bool urlOnly = false) {
         const auto url = aws_byte_cursor_from_c_str(endpointUrl);
         if (aws_uri_init_parse(&endpoint, allocator, &url)) return false;
         aws_s3_client_bootstrap_options network{};
@@ -222,10 +230,12 @@ struct RequestClient::Impl {
         bootstrap = aws_s3_client_bootstrap_default(allocator, &network);
         if (!bootstrap) return false;
 
-        provider = aws_credentials_provider_new_static(allocator, &local);
-        if (!provider) return false;
-        guest = aws_credentials_provider_new_anonymous(allocator, nullptr);
-        if (!guest) return false;
+        if (!urlOnly) {
+            provider = aws_credentials_provider_new_static(allocator, &local);
+            if (!provider) return false;
+            guest = aws_credentials_provider_new_anonymous(allocator, nullptr);
+            if (!guest) return false;
+        }
         aws_s3_client_config config{};
         config.region = bytes(region);
         config.client_bootstrap = bootstrap;
@@ -250,6 +260,11 @@ struct RequestClient::Impl {
             config.tls_mode = AWS_MR_TLS_DISABLED;
         } else {
             return false;
+        }
+        if (urlOnly) {
+            // 直接连接 HTTPS 时必须显式设置主机名，供 SNI 和系统证书验证使用。
+            return !tls || !aws_tls_connection_options_set_server_name(&connection, allocator,
+                                                                         aws_uri_host_name(&endpoint));
         }
         // 禁止从进程环境隐式继承代理，保持请求路径可控。
         proxy_env_var_settings proxy{};
@@ -289,6 +304,21 @@ RequestClient::RequestClient(const char* endpoint, const char* region, const cha
     : impl_(std::make_unique<Impl>(endpoint, region, systemCA, id, secret, token)) {}
 
 RequestClient::~RequestClient() = default;
+
+RequestClient::RequestClient(const std::string& origin, const char* ca)
+    : impl_(std::make_unique<Impl>(origin.c_str(), "", ca, nullptr, nullptr, nullptr)) {}
+
+#include "url_stream.h"
+
+std::unique_ptr<GetStream> RequestClient::openGet(const std::string& path, const std::string& range,
+                                                 const std::string& ifMatch) const {
+    auto stream = std::make_unique<UrlStream>();
+    if (!impl_->error) {
+        stream->open(impl_->allocator, impl_->bootstrap, impl_->endpoint, impl_->tls ? &impl_->connection : nullptr,
+                     path, range, ifMatch);
+    }
+    return stream;
+}
 
 std::size_t RequestClient::peakInFlight() const {
     if (!impl_) return 0;

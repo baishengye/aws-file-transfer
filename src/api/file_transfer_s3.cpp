@@ -288,6 +288,13 @@ ft_status invoke(const ft_s3_target* target, int fd, bool put, const char* expec
 }
 } // namespace
 
+bool ft::validStorageOrigin(const char* endpoint, const char* ca) {
+    ft_s3_target target{};
+    target.endpoint = endpoint;
+    target.system_ca_directory = ca;
+    return validEndpoint(target);
+}
+
 ft_status ft::validateS3Target(const ft_s3_target& target, std::string& path) {
     if (target.struct_size < sizeof(target) || target.abi_version != FT_ABI_VERSION) return FT_INVALID;
     const auto region = bounded(target.region, 63);

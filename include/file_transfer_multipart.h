@@ -22,6 +22,18 @@
 extern "C" {
 #endif
 
+/**
+ * @brief 仅授权下载的完整预签名 GET 地址。URL 只在本次执行期间借用，禁止持久化。
+ * 续签后须提供相同的资源标识。客户端不解码、拼接或重新签名路径与查询参数。
+ */
+typedef struct {
+    uint32_t struct_size;            /**< 设为 sizeof(ft_presigned_target)。 */
+    uint32_t abi_version;            /**< 设为 FT_ABI_VERSION。 */
+    const char *url;                 /**< 完整 HTTP 或 HTTPS GET 地址，最多 32768 字节，须已编码。 */
+    const char *resource_id;         /**< 非敏感业务文件标识，1 到 1024 字节，不可使用 URL。 */
+    const char *system_ca_directory; /**< HTTPS 同 ft_s3_target，iOS 固定传 "/"。 */
+} ft_presigned_target;
+
 /** @brief 同一进程所有分片上传、分段下载合计最多同时处理的文件数。 */
 #define FT_MAX_CONCURRENT_FILES 8u
 /** @brief 每个文件最多并发传输的分片数。 */
@@ -157,6 +169,30 @@ FT_PUBLIC ft_status ft_s3_download_file_observed(const ft_s3_target *target, con
  * @retval FT_CHANGED 目标绑定或临时文件身份发生变化。
  */
 FT_PUBLIC ft_status ft_s3_cleanup_cancelled(const ft_s3_target *target, const ft_transfer_options *options);
+
+/**
+ * @brief 按预签名 GET 地址下载文件。支持 Range 和强 ETag 时，跨进程复用已确认区间。
+ * @param[in] target 下载授权和跨续签保持不变的资源标识。
+ * @param[in] destination 私有目录内的新文件名，禁止覆盖。
+ * @param[in] options 传输参数和任务标识。
+ * @param[in] callback 进度回调，可为空。
+ * @param[in] user_data 回调上下文。
+ * @param[in,out] out 已初始化的结果。成功后检查 completed。
+ * @retval FT_EXPIRED 授权明确过期，取得新 URL 后可使用原任务重试。
+ * @retval FT_CHANGED 已绑定的资源、文件长度或对象版本不一致。
+ * @retval FT_S3_FAILED 请求失败或响应缺少必要信息。
+ */
+FT_PUBLIC ft_status ft_s3_download_url_observed(const ft_presigned_target *target, const char *destination,
+                                                const ft_transfer_options *options, ft_progress_callback callback,
+                                                void *user_data, ft_transfer_progress *out);
+
+/**
+ * @brief 清理已取消的预签名下载。仅检查本地任务与临时文件，不需要有效授权或网络。
+ * @param[in] target 仅使用结构大小、版本和 resource_id，url 和 system_ca_directory 可为空。
+ * @param[in] options 原任务的 scope、task_id 和片长。
+ * @return 清理成功返回 FT_OK，未取消或绑定不一致时拒绝删除。
+ */
+FT_PUBLIC ft_status ft_s3_cleanup_url(const ft_presigned_target *target, const ft_transfer_options *options);
 
 /**
  * @brief 配置同一进程内共享的分片传输预算，同时将两个方向的上限重置为 files。存在任务实例时返回 FT_BUSY。

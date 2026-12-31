@@ -2,7 +2,15 @@
 # 编译基于 AWS CRT 的 S3 动态库。仅 --probe 额外构建独立的诊断库。
 set -euo pipefail
 cd "$(dirname "$0")/.."
-dir="$PWD/.work/ohos-crt"
+# macOS 的 /private/tmp 与 /tmp 可能同时出现在编译器输入中。
+# DEPS 必须与 CMake 解析的源码路径一致，正式制品不保留开发机绝对路径。
+root="$PWD"
+if [[ "$root" == /private/tmp/* ]]; then root="${root#/private}"; fi
+dir="$root/.work/ohos-crt"
+map_flags="-ffile-prefix-map=\"$root\"=aws-file-transfer"
+if [[ "$root" != "$(pwd -P)" ]]; then
+  map_flags+=" -ffile-prefix-map=\"$(pwd -P)\"=aws-file-transfer"
+fi
 case "$#:${1:-}" in
   0:) mode=fts3_sdk; probe=OFF; targets=(fts3_sdk) ;;
   1:--probe) mode=fts3_test; probe=ON; targets=(crtprobe fts3_test) ;;
@@ -30,7 +38,8 @@ if ! grep -q 'STREQUAL "OHOS"' "$io"; then
 fi
 opts=(-G Ninja "-DCMAKE_MAKE_PROGRAM=$tools/ninja" "-DCMAKE_TOOLCHAIN_FILE=$native/build/cmake/ohos.toolchain.cmake"
   -DOHOS_ARCH=arm64-v8a -DOHOS_COMPATIBLE_SDK_VERSION=12 -DCMAKE_BUILD_TYPE=Release
-  -DCMAKE_C_FLAGS=-Wno-unused-command-line-argument -DCMAKE_POSITION_INDEPENDENT_CODE=ON)
+  "-DCMAKE_C_FLAGS=-Wno-unused-command-line-argument $map_flags" "-DCMAKE_CXX_FLAGS=$map_flags"
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON)
 # s2n 配置时会通过 try_compile 试链接，需先构建并安装目标平台的 AWS-LC。
 "$tools/cmake" -S "$dir/src/aws-lc" -B "$dir/lc" "${opts[@]}" \
   -DBUILD_TESTING=OFF -DBUILD_TOOL=OFF -DBUILD_LIBSSL=OFF -DDISABLE_GO=ON \
@@ -50,10 +59,12 @@ grep -q ' T ft_s3_download_file$' "$out/exports.txt"
 grep -q ' T ft_s3_cleanup_cancelled$' "$out/exports.txt"
 grep -q ' T ft_s3_upload_fd_observed$' "$out/exports.txt"
 grep -q ' T ft_s3_download_file_observed$' "$out/exports.txt"
+grep -q ' T ft_s3_download_url_observed$' "$out/exports.txt"
+grep -q ' T ft_s3_cleanup_url$' "$out/exports.txt"
 for method in configure configure_ex stats claim enqueue enqueue_ex on_ready withdraw finish release; do
   grep -q " T ft_scheduler_${method}$" "$out/exports.txt"
 done
-if grep -vE ' T ft_(s3_((get|put|verify_upload)_fd|(upload_fd|download_file)(_observed)?|cleanup_cancelled)|scheduler_(configure|configure_ex|stats|claim|enqueue|enqueue_ex|on_ready|withdraw|finish|release))$' "$out/exports.txt"; then
+if grep -vE ' T ft_(s3_((get|put|verify_upload)_fd|(upload_fd|download_file)(_observed)?|cleanup_cancelled|download_url_observed|cleanup_url)|scheduler_(configure|configure_ex|stats|claim|enqueue|enqueue_ex|on_ready|withdraw|finish|release))$' "$out/exports.txt"; then
   echo "Unexpected S3 native exports" >&2
   exit 1
 fi

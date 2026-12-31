@@ -36,6 +36,7 @@ verify_libraries() {
     "$jni/llvm-nm" -D --defined-only "$so" > "$where/symbols"
     grep -q ' Java_io_awsft_transfer_TransferStore_nativeGet$' "$where/symbols"
     grep -q ' Java_io_awsft_transfer_S3Transfer_nativeParts$' "$where/symbols"
+    grep -q ' Java_io_awsft_transfer_S3Transfer_nativeByUrl$' "$where/symbols"
     if [[ "$kind" == sdk ]]; then
       if grep -vE ' T Java_io_awsft_transfer_(S3Transfer|TransferStore)_[A-Za-z0-9_]+$' "$where/symbols" ||
          LC_ALL=C grep -aqE 'ft-local-test|ft-harmony-test|http://127.0.0.1:|Java_io_awsft_probe_|play\.min\.io' "$so"; then

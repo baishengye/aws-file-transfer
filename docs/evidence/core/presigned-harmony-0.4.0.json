@@ -1,0 +1,51 @@
+{
+  "start_utc": "2026-12-31T07:30:58+00:00",
+  "sdk": "0.4.0",
+  "har_sha256": "0b658b18deacd32f0771c4848112ad782bb46144825765f0c27ebafb5a18cec2",
+  "har_native_verified": true,
+  "model": "ADY-AL10",
+  "api": "26",
+  "application": "ArkTS",
+  "storage": "RustFS",
+  "transport": "HTTP via HDC reverse mapping",
+  "stages": [
+    {
+      "stage": "seed",
+      "status": "PASS",
+      "detail": "bytes=5242880 paused=1 callbacks=3",
+      "seconds": 1.624
+    },
+    {
+      "stage": "resume",
+      "status": "PASS",
+      "detail": "bytes=13631497 sha256=1 reused=1 parts=2 peak=2 renewals=1 callbacks=6 live=3 ack=1",
+      "seconds": 2.243
+    },
+    {
+      "stage": "cancel",
+      "status": "PASS",
+      "detail": "cancelled=1 offline=1 unfinished=0",
+      "seconds": 1.835
+    },
+    {
+      "stage": "clean",
+      "status": "PASS",
+      "detail": "empty=1",
+      "seconds": 1.092
+    }
+  ],
+  "rustfs_version": "1.1.0",
+  "size_bytes": 13631497,
+  "first_url_http": [
+    206,
+    403
+  ],
+  "process_restart": true,
+  "renewals": 1,
+  "data_mapping_removed_before_cleanup": true,
+  "original_app_restored": true,
+  "mappings_removed": true,
+  "object_deleted": true,
+  "status": "PASS",
+  "end_utc": "2026-12-31T07:31:51+00:00"
+}

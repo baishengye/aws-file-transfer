@@ -23,6 +23,8 @@ void checkReply(const crt::Response& reply, int expected) {
     require(reply.error == 0 && reply.status == expected, FT_S3_FAILED);
 }
 
+#include "presigned.h"
+
 class CrtTransport final : public Transport {
     crt::RequestClient client_;
     const std::string path_;
@@ -119,6 +121,10 @@ public:
     uint32_t peak() const override { return static_cast<uint32_t>(client_.peakInFlight()); }
 };
 } // namespace
+
+std::unique_ptr<Transport> connectUrl(const std::string& origin, const std::string& path, const char* ca) {
+    return std::make_unique<UrlTransport>(origin, path, ca);
+}
 
 std::unique_ptr<Transport> connect(const ft_s3_target& target, const std::string& path) {
     return std::make_unique<CrtTransport>(target, path);

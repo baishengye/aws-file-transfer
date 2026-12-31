@@ -19,7 +19,15 @@
 namespace {
 constexpr size_t credentialLimit = 16 * 1024;
 constexpr double maxSafeInteger = 9007199254740991.0;
-enum class Operation { Put, Get, Upload, VerifyUpload, Download, Cleanup };
+enum class Operation { Put, Get, Upload, VerifyUpload, Download, Cleanup, DownloadByUrl, CleanupByUrl };
+
+constexpr bool download(Operation op) {
+    return op == Operation::Download || op == Operation::DownloadByUrl;
+}
+
+constexpr bool cleanup(Operation op) {
+    return op == Operation::Cleanup || op == Operation::CleanupByUrl;
+}
 
 bool progressObject(napi_env env, const ft_transfer_progress& progress, napi_value& out) noexcept;
 
@@ -140,6 +148,7 @@ struct Work {
     std::string endpoint, region, bucket, key, access, secret, token, ca, expected;
     int64_t expires = 0;
     std::string directory, scope, taskId, destination;
+    std::string url, resourceId; // 只有预签名下载会持有 URL，清理只需要稳定标识。
     ft_transfer_options options{};
     ft_transfer_progress progress{};
     ProgressChannel::Owner channel;
@@ -148,7 +157,7 @@ struct Work {
 
     bool resumable() const noexcept {
         return operation == Operation::Upload || operation == Operation::VerifyUpload ||
-               operation == Operation::Download || operation == Operation::Cleanup;
+               download(operation) || cleanup(operation);
     }
 
     // 同步请求返回后尽早释放。析构时再次调用，覆盖校验失败、入队失败和取消路径。
@@ -160,6 +169,7 @@ struct Work {
         erase(access);
         erase(secret);
         erase(token);
+        erase(url);
     }
     uint64_t ownedTicket = 0;
     void releaseTicket() noexcept {
@@ -253,11 +263,15 @@ ft_status inputs(napi_env env, napi_callback_info info, Work& job, napi_value& o
     napi_value args[7], value;
     size_t count = 7;
     napi_valuetype type;
-    const bool cleanup = job.operation == Operation::Cleanup;
-    const bool observable = job.operation == Operation::Upload || job.operation == Operation::Download;
-    const size_t required = job.operation == Operation::Put || cleanup ? 3u : 4u;
-    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok ||
-        (count != required && !(observable && (count == 5 || count == 6))) ||
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok) return FT_INVALID;
+    if (job.operation == Operation::CleanupByUrl) {
+        // 取消后只清理本地临时文件，无需有效 URL、系统证书目录或新的网络授权。
+        return count == 2 && readString(env, args[0], 1024, job.resourceId) && readOptions(env, args[1], job)
+            ? FT_OK : FT_INVALID;
+    }
+    const bool observable = job.operation == Operation::Upload || download(job.operation);
+    const size_t required = job.operation == Operation::Put || cleanup(job.operation) ? 3u : 4u;
+    if ((count != required && !(observable && (count == 5 || count == 6))) ||
         napi_typeof(env, args[0], &type) != napi_ok || type != napi_object) return FT_INVALID;
     if (count >= 5) {
         if (napi_typeof(env, args[4], &type) != napi_ok ||
@@ -270,9 +284,9 @@ ft_status inputs(napi_env env, napi_callback_info info, Work& job, napi_value& o
         if (type == napi_function) onAdmission = args[5];
     }
 
-    if (job.operation == Operation::Download) {
+    if (download(job.operation)) {
         if (!readString(env, args[1], 255, job.destination) || !validName(job.destination)) return FT_INVALID;
-    } else if (!cleanup) {
+    } else if (!cleanup(job.operation)) {
         int64_t fd = 0;
         if (!integer(env, args[1], INT_MAX, fd)) return FT_INVALID;
         // 目标和选项的属性访问器可能执行 ArkTS 代码。提前复制 fd，防止原描述符关闭后被复用。
@@ -282,20 +296,30 @@ ft_status inputs(napi_env env, napi_callback_info info, Work& job, napi_value& o
         if (job.fd < 0) return FT_FILE_ERROR;
     }
     // 清理依据任务库中的原始绑定，调用方不传源描述符或目标文件名。
-    if (job.resumable() && !readOptions(env, args[cleanup ? 1 : 2], job)) return FT_INVALID;
+    if (job.resumable() && !readOptions(env, args[cleanup(job.operation) ? 1 : 2], job)) return FT_INVALID;
 
     auto field = [&](const char* name, size_t limit, std::string& dst) {
         return napi_get_named_property(env, args[0], name, &value) == napi_ok &&
                readString(env, value, limit, dst);
     };
-    if (!field("endpoint", 512, job.endpoint) || !field("region", 64, job.region) ||
-        !field("bucket", 63, job.bucket) || !field("objectKey", 1024, job.key) ||
-        (job.operation == Operation::Get && !readString(env, args[2], sizeof(job.result.etag) - 1, job.expected)) ||
-        napi_get_named_property(env, args[0], "expirationUnixSeconds", &value) != napi_ok ||
-        !integer(env, value, maxSafeInteger, job.expires) || !job.expires) return FT_INVALID;
+    // 保留 URL 原始转义和签名查询参数，既不重签也不读取无关的 S3 临时凭据。
+    const bool signedUrl = job.operation == Operation::DownloadByUrl;
+    if (signedUrl) {
+        if (!field("resourceId", 1024, job.resourceId) || !field("url", 32768, job.url)) return FT_INVALID;
+    } else {
+        if (!field("endpoint", 512, job.endpoint) || !field("region", 64, job.region) ||
+            !field("bucket", 63, job.bucket) || !field("objectKey", 1024, job.key) ||
+            (job.operation == Operation::Get && !readString(env, args[2], sizeof(job.result.etag) - 1, job.expected)) ||
+            napi_get_named_property(env, args[0], "expirationUnixSeconds", &value) != napi_ok ||
+            !integer(env, value, maxSafeInteger, job.expires) || !job.expires) return FT_INVALID;
+        if (!field("accessKeyId", credentialLimit, job.access) ||
+            !field("secretAccessKey", credentialLimit, job.secret) ||
+            !field("sessionToken", credentialLimit, job.token)) return FT_INVALID;
+    }
+    const auto& address = signedUrl ? job.url : job.endpoint;
     // 仅在已复制的端点明确选择 HTTPS 时向 ArkTS 同步获取系统 CA 目录。
     // 保留对旧版直接传入目录字符串的兼容。证书目录不可用时绝不改用 HTTP。
-    if (job.endpoint.compare(0, 8, "https://") == 0) {
+    if (address.compare(0, 8, "https://") == 0) {
         napi_value ca = args[required - 1];
         if (napi_typeof(env, ca, &type) != napi_ok) return FT_INVALID;
         if (type == napi_function) {
@@ -305,12 +329,9 @@ ft_status inputs(napi_env env, napi_callback_info info, Work& job, napi_value& o
             ca = value;
         }
         if (!readString(env, ca, PATH_MAX - 1, job.ca) || job.ca[0] != '/') return FT_INVALID;
-    } else if (job.endpoint.compare(0, 7, "http://") != 0) {
+    } else if (address.compare(0, 7, "http://") != 0) {
         return FT_INVALID;
     }
-    if (!field("accessKeyId", credentialLimit, job.access) ||
-        !field("secretAccessKey", credentialLimit, job.secret) ||
-        !field("sessionToken", credentialLimit, job.token)) return FT_INVALID;
     return FT_OK;
 }
 
@@ -326,7 +347,18 @@ void execute(napi_env, void* data) noexcept {
             job.options.directory = job.directory.c_str();
             job.options.scope = job.scope.c_str();
             job.options.task_id = job.taskId.c_str();
-            if (job.operation == Operation::Cleanup) {
+            if (job.operation == Operation::CleanupByUrl || job.operation == Operation::DownloadByUrl) {
+                const ft_presigned_target grant{sizeof(ft_presigned_target), FT_ABI_VERSION,
+                    job.url.empty() ? nullptr : job.url.c_str(), job.resourceId.c_str(), job.ca.c_str()};
+                if (cleanup(job.operation)) {
+                    job.status = ft_s3_cleanup_url(&grant, &job.options);
+                } else {
+                    job.progress.struct_size = sizeof(job.progress);
+                    job.progress.abi_version = FT_ABI_VERSION;
+                    job.status = ft_s3_download_url_observed(&grant, job.destination.c_str(), &job.options,
+                        job.channel ? ProgressChannel::report : nullptr, job.channel.get(), &job.progress);
+                }
+            } else if (job.operation == Operation::Cleanup) {
                 job.status = ft_s3_cleanup_cancelled(&target, &job.options);
             } else {
                 job.progress.struct_size = sizeof(job.progress);
@@ -437,7 +469,7 @@ bool progressObject(napi_env env, const ft_transfer_progress& progress, napi_val
 }
 
 bool makeResult(napi_env env, const Work& job, napi_value& result) noexcept {
-    if (job.operation == Operation::Cleanup) return napi_get_undefined(env, &result) == napi_ok;
+    if (cleanup(job.operation)) return napi_get_undefined(env, &result) == napi_ok;
     return job.resumable() ? progressObject(env, job.progress, result) : resultObject(env, job.result, result);
 }
 
@@ -648,7 +680,7 @@ ft_status claimTask(Work& job, uint64_t* ticket) noexcept {
     job.options.directory = job.directory.c_str();
     job.options.scope = job.scope.c_str();
     job.options.task_id = job.taskId.c_str();
-    if (job.operation == Operation::Download)
+    if (download(job.operation))
         return ft_scheduler_claim(&job.options, FT_DOWNLOAD, nullptr, nullptr, nullptr, job.destination.c_str(), ticket);
     return ft_scheduler_claim(&job.options, FT_UPLOAD, job.endpoint.c_str(), job.bucket.c_str(), job.key.c_str(),
                               nullptr, ticket);
@@ -747,7 +779,7 @@ napi_value queue(napi_env env, napi_callback_info info) noexcept {
             return promise;
         }
         // 直接调用先申请全局名额。托管任务已持有名额，不能重复申请。
-        constexpr bool scheduled = operation == Operation::Upload || operation == Operation::Download;
+        constexpr bool scheduled = operation == Operation::Upload || download(operation);
         uint32_t waiting = 0;
         if (scheduled && !job->options.scheduler_ticket) {
             auto claimed = claimTask(*job, &job->ownedTicket);
@@ -807,6 +839,8 @@ napi_value init(napi_env env, napi_value exports) noexcept {
         {"upload", nullptr, queue<Operation::Upload>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"verifyUpload", nullptr, queue<Operation::VerifyUpload>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"download", nullptr, queue<Operation::Download>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"downloadByUrl", nullptr, queue<Operation::DownloadByUrl>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"cleanupByUrl", nullptr, queue<Operation::CleanupByUrl>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"cleanup", nullptr, queue<Operation::Cleanup>, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
     return napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties)

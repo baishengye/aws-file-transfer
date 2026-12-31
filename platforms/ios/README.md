@@ -1,6 +1,6 @@
 # AWSFT iOS 原生 SDK
 
-`AWSFTTransfer` 用 Objective-C++ 封装共享 C ABI。应用提供临时凭证、文件授权和任务标识，SDK 在应用的私有目录维护独立 SQLite 任务库。无需打开宿主数据库。
+`AWSFTTransfer` 用 Objective-C++ 封装共享 C ABI。应用提供临时凭证或预签名下载地址、文件授权和任务标识，SDK 在应用的私有目录维护独立 SQLite 任务库。无需打开宿主数据库。
 
 ## 在 Xcode 中直接编译
 
@@ -19,6 +19,53 @@
 - [Vendor](Vendor/) 随仓提供 AWS CRT 与 SQLite 的私有静态依赖、头文件、[版本与校验值](Vendor/manifest.json)和[许可声明](Vendor/THIRD-PARTY-NOTICES.txt)。这两个 arm64 切片必须随仓保留，分别用于 iOS 和 iOS Simulator。标准 Xcode 构建不读取 `.work`，没有 Run Script 阶段。
 - ⌘B 生成当前目标平台的单个 framework。若需同时交付两个切片，保留原有的可选打包命令 `bash scripts/build-ios.sh`，生成 `.work/ios/AWSFT.xcframework`。该命令从锁定源码独立构建，需要 CMake 3.22+、Ninja、Python 3 和 Xcode。宿主选择 **Embed & Sign**，使用 `#import <AWSFT/AWSFTTransfer.h>` 或 Swift 的 `import AWSFT`。
 - 仅更新第三方依赖时才需要重建 Vendor。在仓库根目录依次运行 `bash scripts/fetch-harmony-crt.sh`、`bash scripts/prepare-harmony-sqlite.sh`、`python3 -B scripts/prepare-ios-vendor.py`。用 `python3 -B scripts/prepare-ios-vendor.py --check` 离线核对当前依赖。更新后复测 Debug 与 Release。
+
+## 预签名 GET 下载
+
+0.4.0 起可直接使用服务端签发的完整 HTTP(S) URL 下载，不需要在应用中保存密钥。传入原始字符串，保留已编码的路径和查询串。请勿通过 URL 组件重组、重复转义或记录链接。建议使用 HTTPS。用稳定、非敏感的业务文件标识作为 `resourceId`，每次续签都保持它不变。
+
+```objective-c
+// 在工作线程调用，directory 为已创建的应用私有目录，signedURL 为服务端返回的字符串。
+NSDictionary *target = @{@"url": signedURL, @"resourceId": @"attachment-123"};
+NSDictionary *options = @{@"directory": directory, @"scope": @"user-1", @"taskId": @"copy-123",
+                          @"partBytes": @(5 * 1024 * 1024), @"concurrency": @2, @"maxParts": @0};
+NSError *error = nil;
+NSDictionary *result = [AWSFTTransfer downloadByURL:target destination:@"附件.pdf" options:options
+    progress:^(NSDictionary *progress) {
+        // 用 transferredBytes 更新进度条。confirmedBytes 记录已写盘并提交的字节数。
+    } error:&error];
+if ([result[@"completed"] boolValue]) {
+    // 宿主处理已发布的文件后再执行 acknowledge。
+    [AWSFTTransfer store:@"acknowledge" options:options error:&error];
+}
+```
+
+Swift 通过 `import AWSFT` 调用相同入口。同步下载会阻塞当前线程，请在后台执行。
+
+```swift
+import AWSFT
+
+func downloadAttachment(signedURL: String, directory: String) throws {
+    let target = ["url": signedURL, "resourceId": "attachment-123"]
+    let options: [String: Any] = [
+        "directory": directory, "scope": "user-1", "taskId": "copy-123",
+        "partBytes": 5 * 1024 * 1024, "concurrency": 2, "maxParts": 0
+    ]
+    let result = try AWSFTTransfer.download(byURL: target, destination: "附件.pdf",
+                                            options: options, progress: nil)
+    if result["completed"] as? Bool == true {
+        // 宿主保存业务结果后再调用 acknowledge。
+        _ = try AWSFTTransfer.store("acknowledge", options: options)
+    }
+}
+```
+
+若要沿用原生排队、暂停、恢复和取消控制，调用 `[AWSFTManagedTask downloadByURL:target destination:name options:options restore:NO error:&error]` 后按下文方式启动。两种下载授权共用任务和目标互斥。待办不保存 URL，重启时由宿主提供新授权，再用 `restore:YES` 接管待办。
+
+- 先发起 `GET` 并携带 `Range: bytes=0-0`。要保留分段续传，服务端需允许同一 URL 重复发起不同的 `Range` 请求，支持 `If-Match`，并提供准确的 `Content-Range` 和稳定的强 ETag。请勿把单一固定 Range 签入通用下载链接。
+- 服务端忽略 Range 并返回 `200` 时直接读取该响应。返回 `206` 但没有可用的强 ETag 时会再发一次全量 GET。这两种情况下需要完整响应包含 `Content-Length`，传输会逐段写入，暂停后重启从头下载。建议使用 `maxParts: 0`，小于文件总片数的正数预算会返回 `FT_INVALID`。
+- 失败为 `FT_EXPIRED` 时，宿主重新获取同一资源的有效链接后再试。沿用原任务、目录、目标文件名和片长。文件版本不符时停止续传，避免拼接不同版本。
+- 同步接口取消后，等执行退出，再调用 `[AWSFTTransfer cleanupByURL:@{@"resourceId": @"attachment-123"} options:options error:&error]`。清理只访问本地，不要求重新签发 URL。托管任务的 `cancel:` 已包含清理。
 
 ## 多文件调度与持久化
 

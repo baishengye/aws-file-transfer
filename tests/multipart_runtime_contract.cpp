@@ -267,6 +267,9 @@ ObjectReply requestObject(const ft_s3_target&, bool, const string&, const string
 }
 
 namespace mp {
+std::unique_ptr<Transport> connectUrl(const string&, const string&, const char*) {
+    return std::make_unique<Remote>();
+}
 std::unique_ptr<Transport> connect(const ft_s3_target&, const string& encoded) {
     ++calls.connections;
     CHECK(encoded == (session == "upload-B" ? "/fixture-bucket/docs/other" : path));

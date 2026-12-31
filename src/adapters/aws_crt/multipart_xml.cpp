@@ -105,6 +105,7 @@ const std::string& field(const Fields& fields, View name) {
 // 只保存协议所需的直属字段。扩展元素可以忽略，但其中不得藏入同名字段或错误节点。
 bool scalar(View parent, View name) {
     if (name == "Code") require(parent == "Error");
+    else if (name == "Message" && parent == "Error") return true;
     else if (name == "UploadId") require(parent == createRoot || parent == listRoot);
     else if (name == "ETag") require(parent == completeRoot || parent == "Part");
     else if (name == "Size" || name == "PartNumber") require(parent == "Part");
@@ -244,6 +245,17 @@ bool isExpiredToken(const std::string& body) noexcept {
     } catch (...) {
         return false;
     }
+}
+
+bool isExpiredUrl(const std::string& body) noexcept {
+    try {
+        const Document error(body, "Error");
+        const auto& code = field(error.fields, "Code");
+        if (code == "ExpiredToken" || code == "RequestExpired" || code == "ExpiredTokenException") return true;
+        if (code != "AccessDenied") return false;
+        const auto& message = field(error.fields, "Message");
+        return message == "Request has expired" || message == "Request has expired.";
+    } catch (...) { return false; }
 }
 
 bool validETag(const std::string& tag) {

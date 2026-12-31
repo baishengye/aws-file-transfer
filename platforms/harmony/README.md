@@ -11,7 +11,7 @@
 | `bash scripts/build-harmony-har.sh` | `.work/harmony-sdk/transfer.har` | 正式包，支持显式指定 HTTPS 或 HTTP 端点 |
 | `bash scripts/build-harmony-har.sh --probe` | `.work/harmony-sdk-test/transfer.har` | 诊断 HAP 专用，使用相同的端点规则，另行构建独立诊断库 |
 
-`endpoint` 可使用 `https://storage.example.com` 或 `http://192.168.1.10:9000`，只包含协议、主机和可选端口。HTTPS 使用系统 CA 目录，目录不可用或证书校验失败时请求失败，不会自动改用 HTTP。HTTP 跳过 CA 目录读取，以明文传输文件和临时会话令牌，建议仅用于受信任的隔离网络。续签时必须保持原端点不变。
+`endpoint` 可使用 `https://storage.example.com` 或 `http://192.168.1.10:9000`，只包含协议、主机和可选端口。HTTPS 使用系统 CA 目录，目录不可用或证书校验失败时请求失败，不会自动改用 HTTP。HTTP 跳过 CA 目录读取，以明文传输文件和临时会话令牌，建议仅用于受信任的隔离网络。使用临时凭证续签时必须保持原端点不变。
 
 构建脚本检查入口、类型声明和原生导出，逐字节核对包内 `libftcore.so` 与 `libfts3.so`，并输出 HAR 的 SHA-256。宿主将默认包作为本地 OHPM 依赖引入，勿分发诊断包。
 
@@ -54,6 +54,33 @@ async function uploadBatch(directory: string, taskId: string, target: S3Target,
 上传片长支持 5 至 8 MiB，下载段长支持 256 KiB 至 8 MiB。尾片可以更短，每个任务最多 10000 片。空文件走整文件接口。`maxParts` 限制本次新传的片数，0 表示处理全部缺片。以 `completed` 判定成功，`confirmedBytes` 是已确认区间的字节总数，未必是文件的连续前缀。每次恢复上传都会分块计算整个源文件的 SHA-256，并核对远端分页列片结果。源内容、端点、区域、桶或对象键改变时拒绝复用。
 
 下载调用 `ResumableTransfer.download(target, 'report.bin', options)`，请另用下载任务 ID。SDK 先固定长度和带引号的 ETag，再使用条件 Range 请求。区间同步落盘后才能确认，所有区间完成后原子发布到 `options.directory`，遇到同名目标拒绝覆盖。不要修改或替换 SDK 的 `.ft-*` 临时文件。上传结果标识为 ETag，下载结果标识为目标文件名。ETag 用于版本约束，不能作为通用内容摘要。
+
+### 仅有预签名 GET 地址时下载
+
+服务端只返回完整下载地址时，宿主提供一个稳定、非敏感的 `resourceId`，例如与该文件一一对应的业务任务 ID。无需访问密钥、桶名或单独的 HEAD 授权。不要把链接作为资源标识，不要写入日志或重新编码其中的路径和查询参数。推荐使用 HTTPS，明文 HTTP 会暴露整个授权链接。
+
+```ts
+import { PresignedTarget, TransferClient, TransferOptions, TransferProgress } from 'aws-s3-file-transfer'
+
+async function downloadReportByUrl(url: string, resourceId: string, options: TransferOptions,
+  fetchFreshUrl: () => Promise<string>, render: (progress: TransferProgress) => void): Promise<TransferProgress> {
+  const client = new TransferClient()
+  const target: PresignedTarget = { url, resourceId }
+  const renew = async (): Promise<PresignedTarget> => {
+    return { url: await fetchFreshUrl(), resourceId }
+  }
+  try {
+    return await client.downloadByUrl(target, 'report.bin', options, renew, render)
+  } finally {
+    await client.close()
+  }
+}
+```
+
+- 选择 `maxParts: 0`。服务端支持 Range、强 ETag 和条件读取时，SDK 复用已确认的分段。忽略 Range 或缺少强 ETag 时，SDK 使用有明确长度的单条完整响应，暂停后重试会从头读取。
+- `TransferClient` 和 `TransferQueue` 仅在 `FT_EXPIRED` 时调用一次 `renew`。新链接可变更主机、路径或签名，必须保持 `resourceId`，不能从 HTTPS 降级为 HTTP。文件长度或版本变化会返回 `FT_CHANGED`。
+- 不需要自动续签时可直接调用 `ResumableTransfer.downloadByUrl(target, 'report.bin', options, render)`。需要托管任务时使用 `TransferManager.downloadByUrl(target, 'report.bin', options, render, restore)`。重新接管时，从服务端获取新链接，并沿用原任务、资源标识、分段大小和目标名。
+- 手动取消须先调用 `TransferStore.cancel`，等原调用结束后再执行 `ResumableTransfer.cleanupByUrl(resourceId, options)`。清理只访问本地文件，无需获取新的签名。
 
 ### 单个文件的状态回调
 

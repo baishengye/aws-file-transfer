@@ -11,8 +11,9 @@ typedef void (^AWSFTStateChange)(NSString *state);
 /**
  * S3 传输和本地任务管理。请在工作线程调用所有方法，更新界面时自行切回主线程。
  *
- * target 包含 endpoint、region、bucket、objectKey、accessKeyId、secretAccessKey、
+ * 临时凭证模式下，target 包含 endpoint、region、bucket、objectKey、accessKeyId、secretAccessKey、
  * sessionToken 和 expirationUnixSeconds。每次调用重新传入有效临时凭证。
+ * 预签名下载单独使用 downloadByURL，target 仅需 url 和 resourceId。
  * options 包含 directory、scope、taskId、partBytes、concurrency 和 maxParts。
  * concurrency 为 1 至 4 的整数，实际分片并发同时受全局配置限制。
  * directory 是已存在的应用私有目录绝对路径。返回 nil 或 NO 表示失败，
@@ -61,6 +62,18 @@ __attribute__((visibility("default")))
                            progress:(nullable AWSFTProgress)progress
                               error:(NSError * _Nullable * _Nullable)error;
 
+/**
+ * 使用完整 GET 预签名 URL 分段下载，调度、进度及目录规则与 download 相同。
+ * target.url 是服务端原样返回的字符串（最长 32768 个 UTF-8 字节），不要先解码或再编码。
+ * target.resourceId 是跨续签稳定的资源标识（1 至 1024 个 UTF-8 字节），不要使用 URL。
+ * 更换链接时沿用 resourceId、目标文件名和原任务选项，SDK 校验文件版本后再续传。
+ */
++ (nullable NSDictionary *)downloadByURL:(NSDictionary *)target
+                              destination:(NSString *)name
+                                  options:(NSDictionary *)options
+                                 progress:(nullable AWSFTProgress)progress
+                                    error:(NSError * _Nullable * _Nullable)error;
+
 /// 仅在合并结果不确定且已确认对象归属时使用。完整比对本地文件与远端对象，不重放合并。
 + (nullable NSDictionary *)verifyUpload:(NSDictionary *)target
                                   source:(NSURL *)url
@@ -71,6 +84,14 @@ __attribute__((visibility("default")))
 + (BOOL)cleanup:(NSDictionary *)target
          options:(NSDictionary *)options
            error:(NSError * _Nullable * _Nullable)error;
+
+/**
+ * 预签名下载取消后，核实任务及文件身份并清理本地临时文件。
+ * target 只需原 resourceId，无须有效 URL，不会发起网络请求。
+ */
++ (BOOL)cleanupByURL:(NSDictionary *)target
+             options:(NSDictionary *)options
+               error:(NSError * _Nullable * _Nullable)error;
 
 /**
  * 对指定 directory、scope 操作任务库。pending、unfinished 返回任务 ID 数组。
@@ -120,6 +141,16 @@ __attribute__((visibility("default")))
                           options:(NSDictionary *)options
                           restore:(BOOL)restore
                             error:(NSError * _Nullable * _Nullable)error;
+
+/**
+ * 创建预签名下载任务。授权只在内存中保留，恢复时由宿主传入新的 URL 和相同 resourceId。
+ * FT_EXPIRED 后请使用新授权和 restore:YES 重新创建句柄。
+ */
++ (nullable instancetype)downloadByURL:(NSDictionary *)target
+                            destination:(NSString *)name
+                                options:(NSDictionary *)options
+                                restore:(BOOL)restore
+                                  error:(NSError * _Nullable * _Nullable)error;
 
 /**
  * 上传、下载共用的状态回调。建议启动前设置。设为 nil 后停止接收新事件。

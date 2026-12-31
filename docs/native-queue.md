@@ -1,6 +1,6 @@
 # 原生多文件调度与重启恢复
 
-0.3.1 的 Android、HarmonyOS、iOS SDK 共用一份 C++ 调度逻辑和 SQLite 待办表。独立应用直接链接对应的 AAR、HAR 或 XCFramework 即可使用全部功能。调度器随 SDK 加载，应用无需安装 React Native 或提供业务数据库。
+0.4.0 的 Android、HarmonyOS、iOS SDK 共用一份 C++ 调度逻辑和 SQLite 待办表。独立应用直接链接对应的 AAR、HAR 或 XCFramework 即可使用全部功能。调度器随 SDK 加载，应用无需安装 React Native 或提供业务数据库。
 
 ## 选择入口
 
@@ -8,6 +8,7 @@
 | --- | --- | --- | --- |
 | 进程内配置与统计 | `S3Transfer.configure`、`stats` | `TransferScheduler.configure`、`stats` | `[AWSFTTransfer schedule:error:]` |
 | 需要重启恢复的上传或下载 | `ManagedTask.upload`、`download` | `TransferManager.upload`、`download` | `AWSFTManagedTask` |
+| [预签名下载](presigned-download.md) | `ManagedTask.download` 与 `Target.presigned` | `TransferManager.downloadByUrl` | `AWSFTManagedTask downloadByURL` |
 | 读取待办 | `TransferStore.queueList` | `TransferManager.list` | `[AWSFTTransfer store:@"queueList" options:error:]` |
 | 原生调用示例 | [Java](../platforms/android/README.md) | [ArkTS](../platforms/harmony/README.md) | [Objective-C](../platforms/ios/README.md) |
 

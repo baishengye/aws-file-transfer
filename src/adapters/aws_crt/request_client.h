@@ -23,12 +23,24 @@ struct Response {
     std::string contentLength;
 };
 
+/// 受接收窗口约束的响应流。调用线程决定何时继续读，不会把完整大文件缓存在内存中。
+class GetStream {
+public:
+    Response headers;
+    virtual ~GetStream() = default;
+    virtual bool read(std::string& out, size_t size, bool last, std::atomic<uint32_t>* progress) = 0;
+};
+
 /// 基于 AWS CRT 的单请求适配器。调用者持有客户端直到所有请求及回调退出。
 class RequestClient {
 public:
     RequestClient(const char* endpoint, const char* region, const char* systemCA,
                   const char* id, const char* secret, const char* token);
     ~RequestClient();
+    // 只使用 HTTP 连接和平台信任库，无静态凭证、默认凭证链、自动签名或跳转。
+    RequestClient(const std::string& origin, const char* ca);
+    std::unique_ptr<GetStream> openGet(const std::string& path, const std::string& range,
+                                       const std::string& ifMatch = {}) const;
     RequestClient(const RequestClient&) = delete;
     RequestClient& operator=(const RequestClient&) = delete;
 

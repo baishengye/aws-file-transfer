@@ -141,9 +141,10 @@ struct Job {
         constexpr auto interval = std::chrono::milliseconds(200);
         const bool live = callback && progress.struct_size >= sizeof(progress);
         const size_t count = options.max_parts ? std::min<size_t>(missing.size(), options.max_parts) : missing.size();
-        for (size_t i = 0; i < count; i += options.concurrency) {
+        const size_t width = remote.sequential() ? 1 : options.concurrency;
+        for (size_t i = 0; i < count; i += width) {
             active();
-            const size_t batch = std::min<size_t>(options.concurrency, count - i);
+            const size_t batch = std::min<size_t>(width, count - i);
             // 每个请求独占一个计数槽，生命周期覆盖 future 的析构和 CRT shutdown。
             // 只有用户订阅实时进度才把首片移到后台。调度线程负责采样、入库及所有宿主回调。
             std::atomic<uint32_t> running[FT_MAX_CONCURRENT_PARTS];
@@ -196,7 +197,8 @@ struct Job {
 
     void completed(const string& etag) {
         require(!etag.empty() && etag.size() < sizeof(progress.etag), FT_S3_FAILED);
-        std::memcpy(progress.etag, etag.c_str(), etag.size() + 1);
+        // 无版本的单流响应只使用内部占位标记，不能把它当成对象 ETag 返回给宿主。
+        if (etag != "unversioned-stream") std::memcpy(progress.etag, etag.c_str(), etag.size() + 1);
         progress.completed = 1;
     }
 };
@@ -445,6 +447,9 @@ void download(Job& job, int directory, const string& prefix, const string& stora
     if (exists) require(resume && isPrivateFile(before), FT_CONFLICT);
     const auto head = job.remote.head();
     const auto plan = makePlan(head.length, job.options.part_bytes);
+    const bool sequential = job.remote.sequential();
+    // 单连接下载不能跨连接复用分段，也不能按小于总片数的预算反复返回同一段。
+    if (sequential && job.options.max_parts && job.options.max_parts < plan.count()) throw Failure{FT_INVALID};
     if (resume) {
         require(head.etag == row.version, FT_CHANGED);
         job.resume(row, resource, FT_DOWNLOAD, plan.size());
@@ -461,7 +466,7 @@ void download(Job& job, int directory, const string& prefix, const string& stora
             (!exists || sameFile(before, info)), FT_FILE_ERROR);
     string temporary = row.temporary;
     Recovery recovery{};
-    bool reset = !exists || !ownsTemporary(info, temporary) || info.st_size < 0 ||
+    bool reset = sequential || !exists || !ownsTemporary(info, temporary) || info.st_size < 0 ||
                  static_cast<uint64_t>(info.st_size) > plan.size();
     if (!reset) {
         const auto receipts = job.saved(plan);

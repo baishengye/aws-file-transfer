@@ -464,4 +464,72 @@
     }
 }
 
+// 验证签名 URL 只进入下载分支。无效值在发起请求前被拒绝，错误信息也不回显授权。
+- (void)testPresignedInputBoundary {
+    NSString *link = @"https://storage.invalid/test?x=secret-marker";
+    NSString *nul = [link stringByAppendingFormat:@"%Cextra", (unichar)0];
+    NSString *longId = [@"" stringByPaddingToLength:342 withString:@"中" startingAtIndex:0];
+    NSString *longURL = [link stringByPaddingToLength:32769 withString:@"x" startingAtIndex:0];
+    for (NSDictionary *target in @[@{@"resourceId": @"id"}, @{@"url": link},
+                                    @{@"resourceId": link, @"url": link},
+                                    @{@"resourceId": longId, @"url": link},
+                                    @{@"resourceId": @"id", @"url": longURL},
+                                    @{@"resourceId": @"id", @"url": [NSNull null]},
+                                    @{@"resourceId": @"id", @"url": nul},
+                                    @{@"resourceId": @"id", @"url": @"file:///tmp/private?x=secret-marker"}]) {
+        NSError *error = nil;
+        XCTAssertNil([AWSFTTransfer downloadByURL:target destination:@"x" options:self.options
+                                         progress:nil error:&error]);
+        XCTAssertEqual(error.code, FT_INVALID);
+        XCTAssertEqualObjects(error.localizedDescription, @"FT_INVALID");
+        XCTAssertNil([AWSFTManagedTask downloadByURL:target destination:@"x" options:self.options restore:NO error:&error]);
+        XCTAssertEqual(error.code, FT_INVALID);
+    }
+    XCTAssertEqualObjects([AWSFTTransfer store:@"queueList" options:self.options error:nil], @[]);
+    NSDictionary *target = @{@"url": link, @"resourceId": @"id"};
+    NSError *error = nil;
+    XCTAssertNil([AWSFTTransfer downloadByURL:target destination:@"../x" options:self.options
+                                     progress:nil error:&error]);
+    XCTAssertEqual(error.code, FT_INVALID);
+    XCTAssertNil([AWSFTTransfer download:target destination:@"x" options:self.options progress:nil error:&error]);
+    XCTAssertEqual(error.code, FT_INVALID);
+    XCTAssertFalse([AWSFTTransfer cleanupByURL:@{@"resourceId": @"id"} options:self.options error:&error]);
+    XCTAssertEqual(error.code, FT_NOT_FOUND);
+}
+
+- (void)testPresignedManagedTaskSharesDestinationAndRestoresWithoutStoredURL {
+    NSDictionary *target = @{@"url": @"https://storage.invalid/file?token=presigned-secret-marker",
+                             @"resourceId": @"file-id"};
+    NSError *error = nil;
+    AWSFTManagedTask *job = [AWSFTManagedTask downloadByURL:target destination:@"copy.bin"
+                                                  options:self.options restore:NO error:&error];
+    XCTAssertNotNil(job);
+    NSMutableDictionary *other = self.options.mutableCopy;
+    other[@"taskId"] = @"different-task";
+    XCTAssertNil([AWSFTManagedTask download:self.target destination:@"copy.bin" options:other restore:NO error:&error]);
+    XCTAssertEqual(error.code, FT_CONFLICT);
+    XCTAssertTrue([job pause:&error]);
+    XCTAssertTrue([job close:&error]);
+    NSArray *queue = [AWSFTTransfer store:@"queueList" options:self.options error:&error];
+    XCTAssertEqualObjects(queue, (@[@{@"taskId": @"upload-1", @"direction": @"download", @"paused": @YES}]));
+    NSData *marker = [@"presigned-secret-marker" dataUsingEncoding:NSUTF8StringEncoding];
+    BOOL checkedDatabase = NO;
+    NSDirectoryEnumerator *entries = [NSFileManager.defaultManager enumeratorAtURL:self.directory
+        includingPropertiesForKeys:nil options:0 errorHandler:nil];
+    for (NSURL *entry in entries) {
+        if (![entry.lastPathComponent hasPrefix:@"file-transfer.db"]) continue;
+        if ([entry.lastPathComponent isEqualToString:@"file-transfer.db"]) checkedDatabase = YES;
+        NSData *data = [NSData dataWithContentsOfURL:entry];
+        XCTAssertNotNil(data);
+        XCTAssertEqual([data rangeOfData:marker options:0 range:NSMakeRange(0, data.length)].location, NSNotFound);
+    }
+    XCTAssertTrue(checkedDatabase);
+    NSDictionary *renewed = @{@"url": @"https://storage.invalid/file?token=reissued", @"resourceId": @"file-id"};
+    job = [AWSFTManagedTask downloadByURL:renewed destination:@"copy.bin" options:self.options restore:YES error:&error];
+    XCTAssertNotNil(job);
+    XCTAssertTrue([job cancel:&error]);
+    XCTAssertEqualObjects([AWSFTTransfer store:@"queueList" options:self.options error:nil], @[]);
+    [self expectFiles:0 waiting:0 reserved:0];
+}
+
 @end

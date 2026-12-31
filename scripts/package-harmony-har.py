@@ -60,6 +60,10 @@ def verify(archive, version, native, probe):
             data = read("libs/arm64-v8a/" + name + ".so")
             if data != source.read_bytes() or not data.startswith(b"\x7fELF"):
                 raise ValueError("Wrong native library " + name)
+            # 编译器和 CMake 可能分别使用 /private/tmp 与 /tmp，两个拼法都要检查。
+            source_root = str(ROOT)
+            if any(os.fsencode(path + "/") in data for path in {source_root, source_root.removeprefix("/private")}):
+                raise ValueError("Build path in HAR " + name)
             # 诊断目标由独立 HAP 提供。协议支持由端点测试检查，不从二进制的 URL 字面量推断。
             if any(marker in data for marker in (b"ft-local-test", b"ft-harmony-test", b"play.min.io",
                                                  b"http://127.0.0.1:19640", b"http://127.0.0.1:19641")):

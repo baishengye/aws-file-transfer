@@ -33,6 +33,9 @@ public final class S3Transfer {
     public static final class Target {
         private final byte[][] fields;
         private final long expiration;
+        // 预签名 GET 与密钥签名互斥。URL 只交给下载 JNI，调度和数据库不会接收它。
+        private final byte[] signedUrl, resourceId;
+        private final boolean secureUrl;
 
         /**
          * @param endpoint 存储端点，仅含协议、主机和可选端口
@@ -52,10 +55,33 @@ public final class S3Transfer {
                 utf8(access, 1024), utf8(secret, 4096), utf8(token, 65536)
             };
             this.expiration = expirationUnixSeconds;
+            signedUrl = resourceId = null;
+            secureUrl = false;
+        }
+
+        private Target(String url, String resourceId) {
+            fields = null;
+            expiration = 0;
+            this.signedUrl = utf8(url, 32768);
+            secureUrl = url.startsWith("https://");
+            if (!secureUrl && !url.startsWith("http://")) throw invalid();
+            this.resourceId = encodeResourceId(resourceId);
+        }
+
+        /**
+         * 创建仅用于分段下载的预签名授权。直接传给 download、TransferQueue 或 ManagedTask。
+         * @param url 服务端返回的完整 GET 地址，最多 32768 字节，不得解码、重排查询参数或写入持久化记录
+         * @param resourceId 业务方为同一文件提供的稳定标识，续签时保持不变，最多 1024 个 UTF-8 字节，不含 URL 或换行
+         */
+        public static Target presigned(String url, String resourceId) {
+            return new Target(url, resourceId);
         }
 
         // 续签只允许改变授权信息。按实际传给原生层的字节比较端点、区域、桶和对象键。
         boolean sameResource(Target other) {
+            // 续签允许路径与主机改变，禁止 HTTPS 降级为 HTTP。文件版本由原生层在续传前校验。
+            if (signedUrl != null || other.signedUrl != null)
+                return (!secureUrl || other.secureUrl) && Arrays.equals(resourceId, other.resourceId);
             for (int i = 0; i < 4; ++i) {
                 if (!Arrays.equals(fields[i], other.fields[i])) return false;
             }
@@ -161,7 +187,7 @@ public final class S3Transfer {
 
         /** 仅从目标中取出端点、桶和对象键，实例不保留 target。 */
         public static Task claimUpload(Options options, Target target) {
-            if (target == null) throw invalid();
+            if (target == null || target.signedUrl != null) throw invalid();
             return new Task(options, new byte[][] {target.fields[0], target.fields[2], target.fields[3]}, null);
         }
 
@@ -348,7 +374,7 @@ public final class S3Transfer {
 
     /** 上传最多 8 MiB 的完整普通文件，支持空文件，不创建任务。 */
     public static Result put(Target target, int fd) {
-        if (target == null) throw invalid();
+        if (target == null || target.signedUrl != null) throw invalid();
         return nativeObject(target.fields, target.expiration, fd, false, null);
     }
 
@@ -357,7 +383,7 @@ public final class S3Transfer {
      * expectedETag 需保留双引号。调用失败时丢弃临时文件，成功后由宿主发布。
      */
     public static Result get(Target target, int fd, String expectedETag) {
-        if (target == null) throw invalid();
+        if (target == null || target.signedUrl != null) throw invalid();
         return nativeObject(target.fields, target.expiration, fd, true, utf8(expectedETag, 255));
     }
 
@@ -412,6 +438,17 @@ public final class S3Transfer {
         transfer(CLEANUP, target, -1, null, options, null);
     }
 
+    /** 预签名下载取消后只清理本地临时文件。链接过期或重启后不必重新申请 URL。 */
+    public static void cleanupByUrl(String resourceId, Options options) {
+        if (options == null) throw invalid();
+        cleanupByUrl(encodeResourceId(resourceId), options);
+    }
+
+    private static void cleanupByUrl(byte[] resourceId, Options options) {
+        nativeByUrl(null, resourceId, null, options.fields, options.partBytes,
+                options.concurrency, options.maxParts, 0, null);
+    }
+
     private static final int UPLOAD = 1, DOWNLOAD = 2, VERIFY = 3, CLEANUP = 4;
 
     private static Progress transfer(int operation, Target target, int fd, byte[] destination,
@@ -422,12 +459,21 @@ public final class S3Transfer {
     private static Progress transfer(int operation, Target target, int fd, byte[] destination,
                                      Options options, Listener listener, long ticket) {
         if (target == null || options == null) throw invalid();
+        if (target.signedUrl != null && operation != DOWNLOAD) {
+            if (operation != CLEANUP) throw invalid();
+            cleanupByUrl(target.resourceId, options);
+            return null;
+        }
         boolean upload = operation == UPLOAD || operation == VERIFY;
         if (!Options.acceptsPartBytes(options.partBytes, upload)) throw invalid();
         boolean data = operation == UPLOAD || operation == DOWNLOAD;
         if (data && insideTransfer.get() != null) throw new IllegalStateException("FT_BUSY");
         if (data) insideTransfer.set(true);
         try {
+            if (target.signedUrl != null) {
+                return nativeByUrl(target.signedUrl, target.resourceId, destination, options.fields,
+                        options.partBytes, options.concurrency, options.maxParts, ticket, listener);
+            }
             return nativeParts(operation, target.fields, target.expiration, fd, destination, options.fields,
                     options.partBytes, options.concurrency, options.maxParts, ticket, listener);
         } finally {
@@ -437,6 +483,13 @@ public final class S3Transfer {
 
     private static IllegalStateException invalid() {
         return new IllegalStateException("FT_INVALID");
+    }
+
+    // 在创建托管任务、写入待办前拒绝误传的 URL。清理与下载共用相同的业务标识约束。
+    private static byte[] encodeResourceId(String value) {
+        byte[] bytes = utf8(value, 1024);
+        if (value.contains("://") || value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0) throw invalid();
+        return bytes;
     }
 
     // JNI 的修改版 UTF-8 与 S3 签名需要的标准 UTF-8 在补充平面字符上不兼容。
@@ -458,6 +511,8 @@ public final class S3Transfer {
     private static native Progress nativeParts(int operation, byte[][] target, long expiration, int fd,
                                                byte[] destination, byte[][] options, long partBytes,
                                                int concurrency, int maxParts, long ticket, Listener listener);
+    private static native Progress nativeByUrl(byte[] url, byte[] resourceId, byte[] destination, byte[][] options,
+                                              long partBytes, int concurrency, int maxParts, long ticket, Listener listener);
     private static native void nativeConfigure(int files, int parts, int requests);
     private static native void nativeConfigureEx(int files, int parts, int requests, int uploads, int downloads);
     private static native int[] nativeStats();

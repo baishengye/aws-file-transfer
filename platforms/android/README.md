@@ -29,6 +29,25 @@ Gradle 默认把 32 位和 64 位的 `libawsft.so` 打进同一个 AAR。CMake �
 | `transfer/src/test/` | JVM 队列测试 |
 | `transfer/src/androidTest/` | 真机上的 JNI、任务库迁移、账号隔离与描述符测试 |
 
+### 预签名 GET 下载
+
+从 0.4.0 起，只拿到服务端提供的下载链接时，可用 `S3Transfer.Target.presigned(url, resourceId)`。传入完整的 HTTP 或 HTTPS 地址以及稳定、非敏感的业务文件标识。不要解码链接、拼接参数或将链接用作任务标识。生产环境建议使用 HTTPS，不要在日志、崩溃报告或待办中保存签名链接。
+
+```java
+// 示例变量 url、dir、scope、taskId、fileId 由宿主提供。仅在工作线程执行同步方法。
+S3Transfer.Target authorization = S3Transfer.Target.presigned(url, fileId);
+S3Transfer.Options options = new S3Transfer.Options(dir, scope, taskId, 5242880L, 2, 0);
+S3Transfer.Progress result = S3Transfer.download(authorization, "report.zip", options,
+        progress -> updateProgress(progress.transferredBytes, progress.totalBytes),
+        state -> updateState(state));
+```
+
+- 与普通分段下载共用调度器、目标文件冲突保护和进度。SDK 先发送 `GET Range: bytes=0-0`，不调用 `HEAD`，也不需要宿主提供临时密钥。要支持并发与断点复用，链接应允许多次 GET、动态 `Range` 和 `If-Match`，服务端须返回正确的 206、Content-Range 和强 ETag。
+- 若服务端忽略 Range 并返回 200，SDK 直接读取该响应。若返回 206 但缺少强 ETag，SDK 会重新请求完整文件。这两种情况都需要明确的文件长度，使用单连接顺序写入，恢复时从头下载。建议保持 `maxParts=0`，小于文件总片数的非零限制会返回 `FT_INVALID`。
+- `TransferQueue.download` 的续签函数可返回 `S3Transfer.Target.presigned(newUrl, fileId)`。只在明确过期时续签一次，续签可更换主机和路径，禁止从 HTTPS 降级为 HTTP。托管任务通过 `ManagedTask.download` 创建，暂停或本轮退出后调用 `job.renew(freshTarget)` 并重新启动。恢复时保持相同文件标识、目录、scope、任务 ID、分段大小和下载文件名。
+- 已记录取消意图且本轮退出后，可调用 `S3Transfer.cleanupByUrl(fileId, options)` 清理临时文件。清理不联网，重启后也无需获取新链接。托管任务的取消方法会自动执行清理。
+- 该授权只允许分段下载。上传、上传核实、整对象 put 和 get 仍使用密钥授权。
+
 ### 进度与断点
 
 `S3Transfer.Listener` 接收 `Progress`，通过队列时读取 `TransferQueue.Sample.progress`。持续传输中有字节变化时约每 200 毫秒更新一次。起点、分片确认和任务完成另行回调，快速请求可能在第一次定时更新前结束。等待分片期间若字节数没有变化，约每秒补报一次原值。
